@@ -47,18 +47,27 @@ public class TomasuloApp extends Application {
     private Label statusLabel;
     private Button runBtn;
 
+    // Person 4: load/store buffers + memory. TEMP: register file and cache are mocks until Persons 2 and 5 integrate.
+    private LoadStoreBufferPanel lsPanel;
+    private LoadStoreUnit loadStoreUnit;
+    private MockRegisterFile mockRegisters;
+    private MockDataCache mockCache;
+
     // Temporary mock dispatcher (replace with Person 2 + 4 on integration day)
     private int mockFpAddSlots = 2;
     private final ExecutionUnitDispatcher mockDispatcher = new ExecutionUnitDispatcher() {
         @Override
         public boolean hasFreeSlot(StationType type) {
+            if (type == StationType.LOAD || type == StationType.STORE) return loadStoreUnit.hasFreeSlot(type);
             return type != StationType.FP_ADD || mockFpAddSlots > 0;
         }
 
         @Override
         public String dispatch(Instruction inst, int cycle) {
-            if (inst.opcode.getStationType() == StationType.FP_ADD) mockFpAddSlots--;
-            return inst.opcode.getStationType().name().substring(0, 1) + (cycle % 3 + 1);
+            StationType type = inst.opcode.getStationType();
+            if (type == StationType.LOAD || type == StationType.STORE) return loadStoreUnit.dispatch(inst, cycle);
+            if (type == StationType.FP_ADD) mockFpAddSlots--;
+            return type.name().substring(0, 1) + (cycle % 3 + 1);
         }
     };
 
@@ -93,7 +102,8 @@ public class TomasuloApp extends Application {
 
         teammateGrid.add(createPlaceholderCard("RESERVATION STATIONS", "Person 2 — FP Add, FP Mul, Int ALU"), 0, 0);
         teammateGrid.add(createPlaceholderCard("REGISTER FILE (INT & FP)", "Person 5 — Values & Qi Tags"), 1, 0);
-        teammateGrid.add(createPlaceholderCard("LOAD / STORE BUFFERS & CACHE", "Person 4 — Memory & Fully Assoc. Cache"), 0, 1);
+        lsPanel = new LoadStoreBufferPanel();
+        teammateGrid.add(lsPanel, 0, 1);
         teammateGrid.add(createPlaceholderCard("TIMING TABLE & BRANCH PREDICTOR", "Person 3 & 6 — Pipeline Trace"), 1, 1);
 
         HBox centerLayout = new HBox(12, iqPanel, teammateGrid);
@@ -297,6 +307,11 @@ public class TomasuloApp extends Application {
         mockFpAddSlots = 2;
         history.clear();
         queueManager = new InstructionQueueManager(loadedProgram, 8);
+        // TEMP until the config screen exists: 3 load + 3 store buffers, 1024-byte memory,
+        // cache with 16-byte blocks, hit latency 1, miss penalty 4.
+        mockRegisters = new MockRegisterFile();
+        mockCache = new MockDataCache(16, 1, 4);
+        loadStoreUnit = new LoadStoreUnit(3, 3, new Memory(), mockRegisters, mockCache);
         // Pre-fetch first instruction so user immediately sees it in the queue
         queueManager.fetchNext(null);
         refreshUI();
@@ -309,16 +324,40 @@ public class TomasuloApp extends Application {
         }
 
         // Save snapshot for Step Back
-        history.push(new SimSnapshot(currentCycle, mockFpAddSlots, new InstructionQueueManager(queueManager)));
+        MockRegisterFile regsCopy = new MockRegisterFile(mockRegisters);
+        MockDataCache cacheCopy = new MockDataCache(mockCache);
+        LoadStoreUnit lsuCopy = new LoadStoreUnit(loadStoreUnit);
+        lsuCopy.attach(regsCopy, cacheCopy);
+        history.push(new SimSnapshot(currentCycle, mockFpAddSlots, new InstructionQueueManager(queueManager),
+                lsuCopy, regsCopy, cacheCopy));
 
         currentCycle++;
         IssueResult result = queueManager.issueStep(currentCycle, mockDispatcher);
         queueManager.fetchNext(null); // Fetch next instruction into FIFO queue
 
-        statusLabel.setText("Cycle " + currentCycle + " — " + result.message);
+        // TEMP until Person 3's clock loop: run the load/store unit and a single CDB (oldest load wins).
+        String lsMessage = "";
+        try {
+            loadStoreUnit.executeStep(currentCycle);
+            java.util.List<CdbRequest> requests = loadStoreUnit.getCdbRequests(currentCycle);
+            if (!requests.isEmpty()) {
+                CdbRequest winner = requests.get(0);
+                for (CdbRequest r : requests)
+                    if (r.instruction().id < winner.instruction().id) winner = r;
+                loadStoreUnit.onCdbGranted(winner.tag(), currentCycle);
+                loadStoreUnit.receiveBroadcast(winner.tag(), winner.value(), currentCycle);
+                mockRegisters.broadcast(winner.tag(), winner.value());
+                lsMessage = " | CDB: " + winner.tag() + " = " + LoadStoreBufferPanel.number(winner.value());
+            }
+        } catch (IllegalStateException ex) {
+            stopAutoRun();
+            showError("Memory Error", ex.getMessage());
+        }
+
+        statusLabel.setText("Cycle " + currentCycle + " — " + result.message + lsMessage);
         refreshUI();
 
-        if (queueManager.isProgramFinished()) {
+        if (queueManager.isProgramFinished() && loadStoreUnit.isIdle()) {
             stopAutoRun();
         }
     }
@@ -333,6 +372,9 @@ public class TomasuloApp extends Application {
         this.currentCycle = prev.cycle;
         this.mockFpAddSlots = prev.mockFpAddSlots;
         this.queueManager = prev.queueSnapshot;
+        this.loadStoreUnit = prev.loadStoreSnapshot;
+        this.mockRegisters = prev.registersSnapshot;
+        this.mockCache = prev.cacheSnapshot;
         statusLabel.setText("Stepped back to Cycle " + currentCycle);
         refreshUI();
     }
@@ -366,6 +408,7 @@ public class TomasuloApp extends Application {
         if (queueManager != null) {
             iqPanel.refresh(queueManager.getQueuedInstructions(), queueManager.isStalled());
         }
+        lsPanel.refresh(loadStoreUnit);
     }
 
     private void showError(String title, String message) {
@@ -376,7 +419,8 @@ public class TomasuloApp extends Application {
         alert.showAndWait();
     }
 
-    private record SimSnapshot(int cycle, int mockFpAddSlots, InstructionQueueManager queueSnapshot) {}
+    private record SimSnapshot(int cycle, int mockFpAddSlots, InstructionQueueManager queueSnapshot,
+            LoadStoreUnit loadStoreSnapshot, MockRegisterFile registersSnapshot, MockDataCache cacheSnapshot) {}
 
     public static void main(String[] args) {
         launch(args);

@@ -18,7 +18,11 @@ Decode looks for the youngest older writer of each source. It forwards a ready r
 
 The constructor accepts per-opcode EX latency overrides and initial integer and FP register values. Defaults are two cycles for FP add/subtract, four for FP multiply, eight for FP divide, and one for the other EX operations. Data accesses use the configured cache latency in MEM. The pipeline has 1,024 byte-addressed bytes of demo memory. Aligned doubles in bytes 0–511 and aligned integer words in bytes 512–1023 start at seeded random values from 1 through 10. Reusing the seed makes repeated runs and comparisons reproducible.
 
-`step()` advances one cycle and `stepBack()` restores the previous cycle, including cache contents, LRU order and counts, registers, and memory. The existing JavaFX app is preserved. It still uses its original mock dispatcher, so the engines and display data are available through Java APIs for later shared app wiring.
+`step()` advances one cycle and `stepBack()` restores the previous cycle, including cache contents, LRU order and counts, registers, and memory. In the JavaFX app, **In-Order** connects these operations to the existing toolbar. The existing workspace slots show the timing trace, current stages, registers, cache, and memory. The **Tomasulo** mode still uses the team's existing mock dispatcher pending integration.
+
+## Demo in JavaFX
+
+Select **In-Order**, open **Config**, and set the initial FP registers to `F4=2.0, F6=1.0`. Leave the cache at 64 bytes with 16-byte blocks, a one-cycle hit, and a six-cycle miss penalty. Load `assignment_loop.txt` and use **Next Cycle** or **Run**. The trace follows the latest cycle, with **Earlier** and **Later** available for review. The default-latency run finishes at cycle 68 with 6 hits, 2 misses, and updated doubles at byte addresses 0, 8, 16, and 24.
 
 ## Run the Part 5 checks
 

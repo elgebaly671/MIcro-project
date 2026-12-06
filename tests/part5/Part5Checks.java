@@ -13,6 +13,8 @@ public final class Part5Checks {
         checkCache();
         checkHazards();
         checkInOrderWriteBack();
+        checkConfiguredLatencies();
+        checkBranchTrace();
         checkAssignmentLoop();
         checkInvalidAddress();
         System.out.println("Part 5 checks passed.");
@@ -40,6 +42,14 @@ public final class Part5Checks {
         cache.store(cache.probe(6, 4), 0x11223344);
         require(cache.misses() == misses + 1, "One miss for a cross-block access");
         require(cache.load(cache.probe(6, 4)) == 0x11223344, "Cross-block load");
+
+        DataCache oneLine = new DataCache(new DataCache.Config(8, 8, 2, 5), memory);
+        oneLine.load(oneLine.probe(0, 4));
+        DataCache.Access first = oneLine.probe(0, 4);
+        DataCache.Access second = oneLine.probe(8, 4);
+        oneLine.store(second, 99);
+        require(first.hit() && !second.hit() && oneLine.load(first) == 0x12345678,
+                "Outstanding accesses to distinct blocks keep their quoted timing");
     }
 
     private static void checkHazards() throws Exception {
@@ -96,6 +106,33 @@ public final class Part5Checks {
                 "Older writer reaches WB first");
         require(pipeline.floatingRegister(4) == 10 && pipeline.floatingRegister(6) == 12,
                 "Consumer forwards from the younger writer");
+    }
+
+    private static void checkConfiguredLatencies() throws Exception {
+        ParsedProgram program = new AssemblyParser().parseLines(List.of(
+                "ADDI R1, R0, #-2", "SW R1, 512(R0)", "LW R2, 512(R0)"));
+        RegularPipeline pipeline = new RegularPipeline(program, new DataCache.Config(16, 8, 2, 3),
+                Map.of(Opcode.ADDI, 3), Map.of(), Map.of());
+        runToEnd(pipeline);
+        List<RegularPipeline.TimingRow> rows = pipeline.timingRows();
+        require(rows.get(0).stages().stream().filter(stage -> stage.startsWith("EX ")).count() == 3,
+                "Configured instruction latency");
+        require(rows.get(1).stages().stream().filter(stage -> stage.startsWith("MEM miss ")).count() == 5,
+                "Store miss takes the hit latency plus the miss penalty");
+        require(rows.get(2).stages().stream().filter(stage -> stage.startsWith("MEM hit ")).count() == 2,
+                "Load hit takes the configured hit latency");
+        require(pipeline.integerRegister(2) == -2, "LW sign extends a stored word");
+    }
+
+    private static void checkBranchTrace() throws Exception {
+        ParsedProgram program = new AssemblyParser().parseLines(List.of(
+                "BEQZ R0, SKIP", "ADDI R1, R0, #10", "SKIP: ADDI R1, R0, #5"));
+        RegularPipeline pipeline = new RegularPipeline(program, DEFAULT_CACHE, Map.of(), Map.of(), Map.of());
+        runToEnd(pipeline);
+        List<RegularPipeline.TimingRow> rows = pipeline.timingRows();
+        require(rows.size() == 2 && pipeline.integerRegister(1) == 5, "Taken branch skips fall-through");
+        require(rows.get(0).stages().containsAll(List.of("ID | IF stall (branch)", "EX | IF stall (branch)")),
+                "Branch trace shows the IF stall through EX resolution");
     }
 
     private static void checkInvalidAddress() throws Exception {

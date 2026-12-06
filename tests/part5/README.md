@@ -14,7 +14,7 @@ The Tomasulo load/store buffers can pass already checked effective byte addresse
 
 `RegularPipeline` uses the existing parsed instruction format and provides IF, ID, EX, MEM, and WB timing for each dynamic instruction through `timingRows()`. Each instruction enters EX in program order. Floating-point units can start independent operations in consecutive cycles, including divisions. Results enter the shared MEM and WB stages in order. The trace marks data dependencies, a busy EX unit, and completed EX work waiting for an older instruction or for MEM.
 
-Decode looks for the youngest older writer of each source. It forwards a ready result from EX, MEM, or WB. A dependent instruction waits for a load to finish MEM before taking the value. A branch waits for its source operands, resolves in EX, and restarts fetch at the target or the fall-through PC. The standalone pipeline stalls fetch while the branch is unresolved. The team's two-bit predictor is a Part 6 integration dependency.
+Decode looks for the youngest older writer of each source. It forwards a ready result from EX, MEM, or WB. A dependent instruction waits for a load to finish MEM before taking the value. A branch waits for its source operands, resolves in EX, and restarts fetch at the target or the fall-through PC. The standalone pipeline marks each blocked fetch cycle on the branch's timing row. The team's two-bit predictor is a Part 6 integration dependency.
 
 The constructor accepts per-opcode EX latency overrides and initial integer and FP register values. Defaults are two cycles for FP add/subtract, four for FP multiply, eight for FP divide, and one for the other EX operations. Data accesses use the configured cache latency in MEM. The pipeline has 1,024 byte-addressed bytes of demo memory. Aligned doubles in bytes 0–511 and aligned integer words in bytes 512–1023 start at seeded random values from 1 through 10. Reusing the seed makes repeated runs and comparisons reproducible.
 
@@ -32,4 +32,4 @@ java -cp $part5Out application.Part5Checks
 
 - `assignment_loop.txt` runs the project brief's loop with F4 = 2.0 and F6 = 1.0. It checks four updated doubles, six hits, and two misses.
 - `pipeline_hazards.txt` checks store-to-load behavior, the load-use stall, two divisions entering EX on consecutive cycles, and Step Back across a store.
-- The Java checks also cover LRU eviction, write allocation, cross-block access, ordered write-back, forwarding from the youngest writer, and recovery from an invalid memory address.
+- The Java checks also cover LRU eviction, write allocation, cross-block access, outstanding requests to distinct blocks, custom latencies, ordered write-back, forwarding from the youngest writer, branch stalls, and recovery from an invalid memory address.

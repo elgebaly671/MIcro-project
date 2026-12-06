@@ -31,7 +31,7 @@ public final class RegularPipeline {
     private Slot decoded;
     private Slot memoryStage;
     private Slot writeBack;
-    private boolean branchPending;
+    private int pendingBranchId;
     private boolean fault;
     private int cycle;
     private int pc;
@@ -78,7 +78,7 @@ public final class RegularPipeline {
         Long first = decoded == null ? null : operand(decoded.instruction.src1);
         Long second = decoded == null ? null : operand(decoded.instruction.src2);
         boolean hasExecutionSpace = decoded != null && hasExecutionSpace(decoded.instruction.opcode);
-        boolean fetchBlocked = branchPending;
+        int fetchBlockedBy = pendingBranchId;
 
         try {
             advanceWriteBack();
@@ -116,10 +116,12 @@ public final class RegularPipeline {
                     mark(fetched, "IF stall (ID busy)");
                 }
             }
-            if (fetchBlocked && branchPending && fetched == null) {
-                status += " | IF waiting for branch resolution";
+            if (fetchBlockedBy != 0) {
+                Trace branch = timing.get(fetchBlockedBy - 1);
+                branch.stages.merge(cycle, "IF stall (branch)", (stage, stall) -> stage + " | " + stall);
+                status += " | IF stalled for branch";
             }
-            if (fetched == null && !fetchBlocked && pc < program.instructions.size()) {
+            if (fetched == null && fetchBlockedBy == 0 && pc < program.instructions.size()) {
                 fetch();
             }
         } catch (IllegalArgumentException exception) {
@@ -149,7 +151,7 @@ public final class RegularPipeline {
         pc = previous.pc;
         status = previous.status;
         fault = previous.fault;
-        branchPending = previous.branchPending;
+        pendingBranchId = previous.pendingBranchId;
         integers = previous.integers;
         floats = previous.floats;
         memory = previous.memory;
@@ -225,7 +227,9 @@ public final class RegularPipeline {
         fetched = new Slot(timing.size() + 1, instruction);
         timing.add(new Trace(fetched.id, instruction.rawText));
         mark(fetched, "IF");
-        branchPending = instruction.opcode.getStationType() == StationType.BRANCH;
+        if (instruction.opcode.getStationType() == StationType.BRANCH) {
+            pendingBranchId = fetched.id;
+        }
     }
 
     private void stallDecode(String reason) {
@@ -309,7 +313,7 @@ public final class RegularPipeline {
                 if (taken) {
                     pc = program.labelTable.get(instruction.targetLabel);
                 }
-                branchPending = false;
+                pendingBranchId = 0;
                 status += taken ? " | Branch taken to " + instruction.targetLabel : " | Branch fell through";
             }
             case INT_ALU -> {
@@ -461,7 +465,7 @@ public final class RegularPipeline {
         final int traceCount;
         final String status;
         final boolean fault;
-        final boolean branchPending;
+        final int pendingBranchId;
         final long[] integers;
         final double[] floats;
         final DemoMemory memory;
@@ -478,7 +482,7 @@ public final class RegularPipeline {
             traceCount = pipeline.timing.size();
             status = pipeline.status;
             fault = pipeline.fault;
-            branchPending = pipeline.branchPending;
+            pendingBranchId = pipeline.pendingBranchId;
             integers = pipeline.integers.clone();
             floats = pipeline.floats.clone();
             memory = new DemoMemory(pipeline.memory);

@@ -1,0 +1,9 @@
+; Demo defaults: F2 = 12, F4 = 3, F6 = 2.
+DIV.D F8, F2, F4
+ADD.D F10, F8, F6
+SUB.D F2, F4, F6
+ADD.D F8, F4, F6
+ADD.D F12, F8, F10
+ADDI R1, R0, #2
+LOOP: SUBI R1, R1, #1
+BNEZ R1, LOOP

@@ -5,7 +5,6 @@ import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
-import javafx.scene.Node;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -31,39 +30,24 @@ public class TomasuloApp extends Application {
     private SimulationMode currentMode = SimulationMode.TOMASULO;
     private Stage primaryStage;
     private final AssemblyParser parser = new AssemblyParser();
-    private InstructionQueueManager queueManager;
     private ParsedProgram loadedProgram;
 
-    // Standalone state for testing before Person 3's clock engine is wired in
-    private int currentCycle = 0;
-    private final Deque<SimSnapshot> history = new ArrayDeque<>();
+    private ReservationStationPreview stationPreview;
+    private final Deque<ReservationStationPreview> history = new ArrayDeque<>();
     private Timeline autoRunTimeline;
     private boolean isRunning = false;
 
     // UI Controls
     private InstructionQueuePanel iqPanel;
+    private RenamingView renamingView;
     private Label cycleLabel;
     private Label pcLabel;
     private Label statusLabel;
     private Button runBtn;
 
-    // Temporary mock dispatcher (replace with Person 2 + 4 on integration day)
-    private int mockFpAddSlots = 2;
-    private final ExecutionUnitDispatcher mockDispatcher = new ExecutionUnitDispatcher() {
-        @Override
-        public boolean hasFreeSlot(StationType type) {
-            return type != StationType.FP_ADD || mockFpAddSlots > 0;
-        }
-
-        @Override
-        public String dispatch(Instruction inst, int cycle) {
-            if (inst.opcode.getStationType() == StationType.FP_ADD) mockFpAddSlots--;
-            return inst.opcode.getStationType().name().substring(0, 1) + (cycle % 3 + 1);
-        }
-    };
-
     @Override
     public void start(Stage stage) {
+        primaryStage = stage;
         BorderPane root = new BorderPane();
 
         // --- TOP TOOLBAR ---
@@ -91,8 +75,9 @@ public class TomasuloApp extends Application {
         row2.setPercentHeight(50);
         teammateGrid.getRowConstraints().addAll(row1, row2);
 
-        teammateGrid.add(createPlaceholderCard("RESERVATION STATIONS", "Person 2 — FP Add, FP Mul, Int ALU"), 0, 0);
-        teammateGrid.add(createPlaceholderCard("REGISTER FILE (INT & FP)", "Person 5 — Values & Qi Tags"), 1, 0);
+        renamingView = new RenamingView();
+        teammateGrid.add(renamingView.stationsCard(), 0, 0);
+        teammateGrid.add(renamingView.registersCard(), 1, 0);
         teammateGrid.add(createPlaceholderCard("LOAD / STORE BUFFERS & CACHE", "Person 4 — Memory & Fully Assoc. Cache"), 0, 1);
         teammateGrid.add(createPlaceholderCard("TIMING TABLE & BRANCH PREDICTOR", "Person 3 & 6 — Pipeline Trace"), 1, 1);
 
@@ -106,6 +91,7 @@ public class TomasuloApp extends Application {
         HBox statusBar = new HBox(statusLabel);
         statusBar.getStyleClass().add("status-bar");
         root.setBottom(statusBar);
+        refreshUI();
 
         // Auto-run timer (1 cycle every 600ms)
         autoRunTimeline = new Timeline(new KeyFrame(Duration.millis(600), e -> handleStepForward()));
@@ -241,15 +227,10 @@ public class TomasuloApp extends Application {
        if (this.currentMode == newMode) return;
        this.currentMode = newMode;
 
-       // Reset simulation when switching between Tomasulo and Regular Pipeline
-       if (loadedProgram != null) {
-           initSimulation();
-       }
-
-       String modeName = (newMode == SimulationMode.TOMASULO)
-               ? "Tomasulo (Out-of-Order)"
-               : "Regular Pipeline (In-Order)";
-       statusLabel.setText("Switched mode to: " + modeName);
+       initSimulation();
+       statusLabel.setText(newMode == SimulationMode.TOMASULO
+               ? "Tomasulo · Reservation station preview."
+               : "In-Order mode awaits pipeline integration.");
    }
 
    public SimulationMode getCurrentMode() {
@@ -280,8 +261,10 @@ public class TomasuloApp extends Application {
         chooser.setTitle("Open MIPS64 Assembly File");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Text Files", "*.txt"));
         File file = chooser.showOpenDialog(stage);
-        if (file == null) return;
+        if (file != null) loadProgram(file);
+    }
 
+    private void loadProgram(File file) {
         try {
             loadedProgram = parser.parseFile(file.toPath());
             initSimulation();
@@ -293,32 +276,20 @@ public class TomasuloApp extends Application {
 
     private void initSimulation() {
         stopAutoRun();
-        currentCycle = 0;
-        mockFpAddSlots = 2;
         history.clear();
-        queueManager = new InstructionQueueManager(loadedProgram, 8);
-        // Pre-fetch first instruction so user immediately sees it in the queue
-        queueManager.fetchNext(null);
+        stationPreview = currentMode == SimulationMode.TOMASULO && loadedProgram != null
+                ? new ReservationStationPreview(loadedProgram) : null;
         refreshUI();
     }
 
     private void handleStepForward() {
-        if (queueManager == null) {
-            statusLabel.setText("Load an assembly file first.");
-            return;
-        }
-
-        // Save snapshot for Step Back
-        history.push(new SimSnapshot(currentCycle, mockFpAddSlots, new InstructionQueueManager(queueManager)));
-
-        currentCycle++;
-        IssueResult result = queueManager.issueStep(currentCycle, mockDispatcher);
-        queueManager.fetchNext(null); // Fetch next instruction into FIFO queue
-
-        statusLabel.setText("Cycle " + currentCycle + " — " + result.message);
+        if (!canStep()) return;
+        history.push(new ReservationStationPreview(stationPreview));
+        String result = stationPreview.step();
+        statusLabel.setText("Cycle " + stationPreview.cycle() + " — " + result);
         refreshUI();
 
-        if (queueManager.isProgramFinished()) {
+        if (stationPreview.isFinished() || stationPreview.needsMemoryUnit()) {
             stopAutoRun();
         }
     }
@@ -329,19 +300,15 @@ public class TomasuloApp extends Application {
             statusLabel.setText("Already at Cycle 0.");
             return;
         }
-        SimSnapshot prev = history.pop();
-        this.currentCycle = prev.cycle;
-        this.mockFpAddSlots = prev.mockFpAddSlots;
-        this.queueManager = prev.queueSnapshot;
-        statusLabel.setText("Stepped back to Cycle " + currentCycle);
+        stationPreview = history.pop();
+        statusLabel.setText("Stepped back to Cycle " + stationPreview.cycle());
         refreshUI();
     }
 
     private void handleToggleRun() {
-        if (queueManager == null) return;
         if (isRunning) {
             stopAutoRun();
-        } else {
+        } else if (canStep()) {
             isRunning = true;
             runBtn.setText("Pause");
             autoRunTimeline.play();
@@ -361,11 +328,30 @@ public class TomasuloApp extends Application {
     }
 
     private void refreshUI() {
-        cycleLabel.setText("CYCLE: " + currentCycle);
-        pcLabel.setText("PC: " + (queueManager != null ? queueManager.getPC() : 0));
-        if (queueManager != null) {
-            iqPanel.refresh(queueManager.getQueuedInstructions(), queueManager.isStalled());
+        if (stationPreview == null) {
+            cycleLabel.setText("CYCLE: 0");
+            pcLabel.setText("PC: 0");
+            iqPanel.refresh(java.util.List.of(), false);
+            renamingView.clear();
+            return;
         }
+        cycleLabel.setText("CYCLE: " + stationPreview.cycle());
+        pcLabel.setText("PC: " + stationPreview.queue.getPC());
+        iqPanel.refresh(stationPreview.queue.getQueuedInstructions(), stationPreview.queue.isStalled());
+        renamingView.refresh(stationPreview.stations, stationPreview.registers);
+    }
+
+    private boolean canStep() {
+        if (currentMode != SimulationMode.TOMASULO) {
+            statusLabel.setText("In-Order mode awaits pipeline integration.");
+        } else if (stationPreview == null) {
+            statusLabel.setText("Load an assembly file first.");
+        } else if (stationPreview.needsMemoryUnit()) {
+            statusLabel.setText("Load/store waits for team integration.");
+        } else if (!stationPreview.isFinished()) {
+            return true;
+        }
+        return false;
     }
 
     private void showError(String title, String message) {
@@ -375,8 +361,6 @@ public class TomasuloApp extends Application {
         alert.setContentText(message);
         alert.showAndWait();
     }
-
-    private record SimSnapshot(int cycle, int mockFpAddSlots, InstructionQueueManager queueSnapshot) {}
 
     public static void main(String[] args) {
         launch(args);

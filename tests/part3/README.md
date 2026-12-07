@@ -43,8 +43,8 @@ After a branch is fetched, fetching stops until the branch resolves in its integ
 
 ## Integration
 
-- **Part 4 (load/store).** `LoadStoreUnit` already has every method `MemoryUnit` needs. Add `implements MemoryUnit` and set `memoryUnitFactory` in `TomasuloApp`. Until then, a load or store stops the run with a message, after earlier instructions finish.
-- **Part 5 (cache).** Use `config.cacheSizeBytes`, `blockSizeBytes`, `cacheHitLatency` and `cacheMissPenalty` from `SimulationConfig`.
+- **Part 4 (load/store): connected.** `LoadStoreMemoryUnit` extends Mariam Galal's `LoadStoreUnit` and declares `MemoryUnit`. Her code is unchanged. The clock calls it every cycle in the order her class documents, and her loads publish on the shared CDB. Buffer counts come from the config.
+- **Part 5 (cache): pending.** For now the load/store unit uses Part 4's `MockDataCache` with the user's block size, hit latency and miss penalty. That cache never evicts, so the cache size setting is not used yet. Swap in the real cache inside `LoadStoreMemoryUnit` when Part 5 is merged.
 
 ## Run the checks
 

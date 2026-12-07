@@ -32,8 +32,8 @@ public class TomasuloApp extends Application {
     // Person 3: the clock and the user's settings. Step Back replays the run (see SimulationSession).
     private SimulationConfig config = SimulationConfig.defaults();
     private SimulationSession session;
-    // Person 4 plugs the load/store buffers in here on integration day.
-    private MemoryUnit.Factory memoryUnitFactory = null;
+    // Person 4: load/store buffers + byte-addressed memory, driven by the Part 3 clock.
+    private final MemoryUnit.Factory memoryUnitFactory = LoadStoreMemoryUnit::new;
     private Timeline autoRunTimeline;
     private boolean isRunning = false;
 
@@ -41,6 +41,7 @@ public class TomasuloApp extends Application {
     private InstructionQueuePanel iqPanel;
     private RenamingView renamingView;
     private TimingTablePanel timingPanel;
+    private LoadStoreBufferPanel lsPanel;
     private Label cycleLabel;
     private Label pcLabel;
     private Label statusLabel;
@@ -79,7 +80,8 @@ public class TomasuloApp extends Application {
         renamingView = new RenamingView();
         teammateGrid.add(renamingView.stationsCard(), 0, 0);
         teammateGrid.add(renamingView.registersCard(), 1, 0);
-        teammateGrid.add(createPlaceholderCard("LOAD / STORE BUFFERS & CACHE", "Person 4 — Memory & Fully Assoc. Cache"), 0, 1);
+        lsPanel = new LoadStoreBufferPanel();
+        teammateGrid.add(lsPanel, 0, 1);
         timingPanel = new TimingTablePanel();
         teammateGrid.add(timingPanel, 1, 1);
 
@@ -318,6 +320,7 @@ public class TomasuloApp extends Application {
             iqPanel.refresh(java.util.List.of(), false);
             renamingView.clear();
             timingPanel.clear();
+            lsPanel.refresh(null);
             return;
         }
         TomasuloSimulator sim = session.current();
@@ -326,6 +329,7 @@ public class TomasuloApp extends Application {
         iqPanel.refresh(sim.queue().getQueuedInstructions(), sim.queue().isStalled());
         renamingView.refresh(sim.stations(), sim.registers());
         timingPanel.refresh(sim);
+        lsPanel.refresh((LoadStoreUnit) sim.memoryUnit());
     }
 
     private boolean canStep() {

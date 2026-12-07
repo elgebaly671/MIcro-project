@@ -123,7 +123,7 @@ public final class CommonDataBus {
 
 		StringBuilder sb = new StringBuilder();
 		List<String> names = candidates.stream().map(CdbRequest::tag).toList();
-		sb.append(String.join(" and ", names)).append(" all want the bus. ");
+		sb.append(String.join(" and ", names)).append(names.size() == 2 ? " both" : " all").append(" want the bus. ");
 
 		boolean unblock = policy == SimulationConfig.CdbPolicy.UNBLOCK_FIRST;
 		int best = wakes.get(winner.tag());

@@ -16,11 +16,8 @@ import javafx.util.Duration;
 import javafx.scene.text.Font;
 
 import java.io.File;
-import java.util.ArrayDeque;
-import java.util.Deque;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
-import javafx.stage.Modality;
 public class TomasuloApp extends Application {
 
 	public enum SimulationMode {
@@ -32,14 +29,18 @@ public class TomasuloApp extends Application {
     private final AssemblyParser parser = new AssemblyParser();
     private ParsedProgram loadedProgram;
 
-    private ReservationStationPreview stationPreview;
-    private final Deque<ReservationStationPreview> history = new ArrayDeque<>();
+    // Person 3: the clock and the user's settings. Step Back replays the run (see SimulationSession).
+    private SimulationConfig config = SimulationConfig.defaults();
+    private SimulationSession session;
+    // Person 4 plugs the load/store buffers in here on integration day.
+    private MemoryUnit.Factory memoryUnitFactory = null;
     private Timeline autoRunTimeline;
     private boolean isRunning = false;
 
     // UI Controls
     private InstructionQueuePanel iqPanel;
     private RenamingView renamingView;
+    private TimingTablePanel timingPanel;
     private Label cycleLabel;
     private Label pcLabel;
     private Label statusLabel;
@@ -79,7 +80,8 @@ public class TomasuloApp extends Application {
         teammateGrid.add(renamingView.stationsCard(), 0, 0);
         teammateGrid.add(renamingView.registersCard(), 1, 0);
         teammateGrid.add(createPlaceholderCard("LOAD / STORE BUFFERS & CACHE", "Person 4 — Memory & Fully Assoc. Cache"), 0, 1);
-        teammateGrid.add(createPlaceholderCard("TIMING TABLE & BRANCH PREDICTOR", "Person 3 & 6 — Pipeline Trace"), 1, 1);
+        timingPanel = new TimingTablePanel();
+        teammateGrid.add(timingPanel, 1, 1);
 
         HBox centerLayout = new HBox(12, iqPanel, teammateGrid);
         centerLayout.setPadding(new Insets(14));
@@ -188,39 +190,12 @@ public class TomasuloApp extends Application {
    
    private void handleOpenConfig() {
        stopAutoRun();
-
-       Stage configStage = new Stage();
-       configStage.initOwner(primaryStage);
-       configStage.initModality(Modality.APPLICATION_MODAL);
-       configStage.setTitle("Simulator Configuration");
-
-       // Placeholder container — Person 3 will drop their ConfigPanel here
-       VBox content = new VBox(12);
-       content.getStyleClass().add("card");
-       content.setPadding(new Insets(20));
-
-       Label header = new Label("SIMULATOR CONFIGURATION (PERSON 3)");
-       header.getStyleClass().add("card-title");
-
-       Label details = new Label(
-               "Integration hook ready for:\n" +
-               "• Instruction execution latencies\n" +
-               "• Reservation station & buffer sizes\n" +
-               "• Cache size, block size, hit latency & miss penalty\n" +
-               "• Initial integer & FP register values"
-       );
-       details.getStyleClass().add("placeholder-label");
-
-       Button closeBtn = new Button("Close");
-       closeBtn.getStyleClass().add("btn-primary");
-       closeBtn.setOnAction(e -> configStage.close());
-
-       content.getChildren().addAll(header, details, closeBtn);
-
-       Scene dialogScene = new Scene(content, 420, 260);
-       dialogScene.getStylesheets().add(getClass().getResource("theme.css").toExternalForm());
-       configStage.setScene(dialogScene);
-       configStage.showAndWait();
+       ConfigDialog.show(primaryStage, config, getClass().getResource("theme.css").toExternalForm())
+               .ifPresent(updated -> {
+                   config = updated;
+                   initSimulation(); // new settings take effect from cycle 0
+                   statusLabel.setText("Configuration applied. Simulation restarted at cycle 0.");
+               });
    }
 
    private void handleModeChange(SimulationMode newMode) {
@@ -229,7 +204,7 @@ public class TomasuloApp extends Application {
 
        initSimulation();
        statusLabel.setText(newMode == SimulationMode.TOMASULO
-               ? "Tomasulo · Reservation station preview."
+               ? "Tomasulo (out-of-order) mode."
                : "In-Order mode awaits pipeline integration.");
    }
 
@@ -276,32 +251,41 @@ public class TomasuloApp extends Application {
 
     private void initSimulation() {
         stopAutoRun();
-        history.clear();
-        stationPreview = currentMode == SimulationMode.TOMASULO && loadedProgram != null
-                ? new ReservationStationPreview(loadedProgram) : null;
+        session = null;
+        if (currentMode == SimulationMode.TOMASULO && loadedProgram != null) {
+            try {
+                session = new SimulationSession(loadedProgram, config, memoryUnitFactory);
+            } catch (IllegalArgumentException ex) {
+                showError("Configuration Error", ex.getMessage());
+            }
+        }
         refreshUI();
     }
 
     private void handleStepForward() {
         if (!canStep()) return;
-        history.push(new ReservationStationPreview(stationPreview));
-        String result = stationPreview.step();
-        statusLabel.setText("Cycle " + stationPreview.cycle() + " — " + result);
+        try {
+            TomasuloSimulator.CycleReport report = session.stepForward();
+            TomasuloSimulator sim = session.current();
+            statusLabel.setText(sim.isFinished() ? report.summary() + " | " + sim.stopReason() : report.summary());
+        } catch (RuntimeException ex) {
+            stopAutoRun();
+            showError("Simulation Error", ex.getMessage());
+        }
         refreshUI();
 
-        if (stationPreview.isFinished() || stationPreview.needsMemoryUnit()) {
+        if (session.current().isFinished()) {
             stopAutoRun();
         }
     }
 
     private void handleStepBack() {
         stopAutoRun();
-        if (history.isEmpty()) {
+        if (session == null || !session.stepBack()) {
             statusLabel.setText("Already at Cycle 0.");
             return;
         }
-        stationPreview = history.pop();
-        statusLabel.setText("Stepped back to Cycle " + stationPreview.cycle());
+        statusLabel.setText("Stepped back to Cycle " + session.current().cycle());
         refreshUI();
     }
 
@@ -328,27 +312,30 @@ public class TomasuloApp extends Application {
     }
 
     private void refreshUI() {
-        if (stationPreview == null) {
+        if (session == null) {
             cycleLabel.setText("CYCLE: 0");
             pcLabel.setText("PC: 0");
             iqPanel.refresh(java.util.List.of(), false);
             renamingView.clear();
+            timingPanel.clear();
             return;
         }
-        cycleLabel.setText("CYCLE: " + stationPreview.cycle());
-        pcLabel.setText("PC: " + stationPreview.queue.getPC());
-        iqPanel.refresh(stationPreview.queue.getQueuedInstructions(), stationPreview.queue.isStalled());
-        renamingView.refresh(stationPreview.stations, stationPreview.registers);
+        TomasuloSimulator sim = session.current();
+        cycleLabel.setText("CYCLE: " + sim.cycle());
+        pcLabel.setText("PC: " + sim.queue().getPC());
+        iqPanel.refresh(sim.queue().getQueuedInstructions(), sim.queue().isStalled());
+        renamingView.refresh(sim.stations(), sim.registers());
+        timingPanel.refresh(sim);
     }
 
     private boolean canStep() {
         if (currentMode != SimulationMode.TOMASULO) {
             statusLabel.setText("In-Order mode awaits pipeline integration.");
-        } else if (stationPreview == null) {
+        } else if (session == null) {
             statusLabel.setText("Load an assembly file first.");
-        } else if (stationPreview.needsMemoryUnit()) {
-            statusLabel.setText("Load/store waits for team integration.");
-        } else if (!stationPreview.isFinished()) {
+        } else if (session.current().isFinished()) {
+            statusLabel.setText(session.current().stopReason());
+        } else {
             return true;
         }
         return false;

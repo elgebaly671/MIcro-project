@@ -18,6 +18,8 @@ import javafx.scene.text.Font;
 import java.io.File;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
 public class TomasuloApp extends Application {
 
 	public enum SimulationMode {
@@ -42,6 +44,14 @@ public class TomasuloApp extends Application {
     private RenamingView renamingView;
     private TimingTablePanel timingPanel;
     private LoadStoreBufferPanel lsPanel;
+    // Person 5: the data cache (Tomasulo mode) and the regular pipeline (In-Order mode).
+    private CachePanel cachePanel;
+    private PipelineView pipelineView;
+    private PipelineSession pipelineSession;
+    private final java.util.function.Supplier<Memory> pipelineMemory = Memory::new;
+    private BorderPane root;
+    private HBox tomasuloCenter;
+    private VBox pipelineCenter;
     private Label cycleLabel;
     private Label pcLabel;
     private Label statusLabel;
@@ -50,7 +60,7 @@ public class TomasuloApp extends Application {
     @Override
     public void start(Stage stage) {
         primaryStage = stage;
-        BorderPane root = new BorderPane();
+        root = new BorderPane();
 
         // --- TOP TOOLBAR ---
         root.setTop(buildTopBar(stage));
@@ -81,14 +91,24 @@ public class TomasuloApp extends Application {
         teammateGrid.add(renamingView.stationsCard(), 0, 0);
         teammateGrid.add(renamingView.registersCard(), 1, 0);
         lsPanel = new LoadStoreBufferPanel();
-        teammateGrid.add(lsPanel, 0, 1);
+        cachePanel = new CachePanel();
+        TabPane memoryTabs = new TabPane(new Tab("Load/Store & Memory", lsPanel), new Tab("Cache", cachePanel));
+        memoryTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        teammateGrid.add(memoryTabs, 0, 1);
         timingPanel = new TimingTablePanel();
         teammateGrid.add(timingPanel, 1, 1);
 
         HBox centerLayout = new HBox(12, iqPanel, teammateGrid);
         centerLayout.setPadding(new Insets(14));
         HBox.setHgrow(teammateGrid, Priority.ALWAYS);
+        tomasuloCenter = centerLayout;
         root.setCenter(centerLayout);
+
+        // In-Order mode replaces the whole centre with the regular-pipeline view (only one mode runs at a time).
+        pipelineView = new PipelineView();
+        pipelineCenter = new VBox(pipelineView);
+        pipelineCenter.setPadding(new Insets(14));
+        VBox.setVgrow(pipelineView, Priority.ALWAYS);
 
         // --- BOTTOM STATUS BAR ---
         statusLabel = new Label("Ready — Load a MIPS64 .txt assembly file to begin.");
@@ -203,11 +223,12 @@ public class TomasuloApp extends Application {
    private void handleModeChange(SimulationMode newMode) {
        if (this.currentMode == newMode) return;
        this.currentMode = newMode;
+       root.setCenter(newMode == SimulationMode.TOMASULO ? tomasuloCenter : pipelineCenter);
 
        initSimulation();
        statusLabel.setText(newMode == SimulationMode.TOMASULO
                ? "Tomasulo (out-of-order) mode."
-               : "In-Order mode awaits pipeline integration.");
+               : "In-Order mode: regular pipeline IF ID EX MEM WB with forwarding.");
    }
 
    public SimulationMode getCurrentMode() {
@@ -254,9 +275,16 @@ public class TomasuloApp extends Application {
     private void initSimulation() {
         stopAutoRun();
         session = null;
+        pipelineSession = null;
         if (currentMode == SimulationMode.TOMASULO && loadedProgram != null) {
             try {
                 session = new SimulationSession(loadedProgram, config, memoryUnitFactory);
+            } catch (IllegalArgumentException ex) {
+                showError("Configuration Error", ex.getMessage());
+            }
+        } else if (currentMode == SimulationMode.REGULAR_PIPELINE && loadedProgram != null) {
+            try {
+                pipelineSession = new PipelineSession(loadedProgram, config, pipelineMemory);
             } catch (IllegalArgumentException ex) {
                 showError("Configuration Error", ex.getMessage());
             }
@@ -266,6 +294,15 @@ public class TomasuloApp extends Application {
 
     private void handleStepForward() {
         if (!canStep()) return;
+        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
+            pipelineSession.stepForward();
+            RegularPipeline p = pipelineSession.current();
+            statusLabel.setText(p.isFinished() ? p.stopReason()
+                    : "Cycle " + p.cycle() + (p.events().isEmpty() ? "" : " | " + String.join(" | ", p.events())));
+            refreshUI();
+            if (p.isFinished()) stopAutoRun();
+            return;
+        }
         try {
             TomasuloSimulator.CycleReport report = session.stepForward();
             TomasuloSimulator sim = session.current();
@@ -283,6 +320,15 @@ public class TomasuloApp extends Application {
 
     private void handleStepBack() {
         stopAutoRun();
+        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
+            if (pipelineSession == null || !pipelineSession.stepBack()) {
+                statusLabel.setText("Already at Cycle 0.");
+                return;
+            }
+            statusLabel.setText("Stepped back to Cycle " + pipelineSession.current().cycle());
+            refreshUI();
+            return;
+        }
         if (session == null || !session.stepBack()) {
             statusLabel.setText("Already at Cycle 0.");
             return;
@@ -314,6 +360,19 @@ public class TomasuloApp extends Application {
     }
 
     private void refreshUI() {
+        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
+            if (pipelineSession == null) {
+                cycleLabel.setText("CYCLE: 0");
+                pcLabel.setText("PC: 0");
+                pipelineView.clear();
+                return;
+            }
+            RegularPipeline p = pipelineSession.current();
+            cycleLabel.setText("CYCLE: " + p.cycle());
+            pcLabel.setText("PC: " + p.pc());
+            pipelineView.refresh(p);
+            return;
+        }
         if (session == null) {
             cycleLabel.setText("CYCLE: 0");
             pcLabel.setText("PC: 0");
@@ -321,6 +380,7 @@ public class TomasuloApp extends Application {
             renamingView.clear();
             timingPanel.clear();
             lsPanel.refresh(null);
+            cachePanel.clear();
             return;
         }
         TomasuloSimulator sim = session.current();
@@ -330,11 +390,21 @@ public class TomasuloApp extends Application {
         renamingView.refresh(sim.stations(), sim.registers());
         timingPanel.refresh(sim);
         lsPanel.refresh((LoadStoreUnit) sim.memoryUnit());
+        if (sim.memoryUnit() instanceof LoadStoreMemoryUnit unit)
+            cachePanel.refresh(unit.getCache(), unit.getMemory());
+        else
+            cachePanel.clear();
     }
 
     private boolean canStep() {
-        if (currentMode != SimulationMode.TOMASULO) {
-            statusLabel.setText("In-Order mode awaits pipeline integration.");
+        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
+            if (pipelineSession == null) {
+                statusLabel.setText("Load an assembly file first.");
+            } else if (pipelineSession.current().isFinished()) {
+                statusLabel.setText(pipelineSession.current().stopReason());
+            } else {
+                return true;
+            }
         } else if (session == null) {
             statusLabel.setText("Load an assembly file first.");
         } else if (session.current().isFinished()) {

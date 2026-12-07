@@ -19,7 +19,6 @@ import javafx.scene.text.Font;
 import java.io.File;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.List;
 import javafx.scene.control.ToggleButton;
 import javafx.scene.control.ToggleGroup;
 import javafx.stage.Modality;
@@ -34,12 +33,6 @@ public class TomasuloApp extends Application {
     private final AssemblyParser parser = new AssemblyParser();
     private InstructionQueueManager queueManager;
     private ParsedProgram loadedProgram;
-    private RegularPipeline pipeline;
-    private RegularPipelineSettings pipelineSettings = RegularPipelineSettings.defaults();
-    private RegularPipelineView pipelineView;
-    private HBox centerLayout;
-    private GridPane teammateGrid;
-    private List<Node> tomasuloCards;
 
     // Standalone state for testing before Person 3's clock engine is wired in
     private int currentCycle = 0;
@@ -71,7 +64,6 @@ public class TomasuloApp extends Application {
 
     @Override
     public void start(Stage stage) {
-        primaryStage = stage;
         BorderPane root = new BorderPane();
 
         // --- TOP TOOLBAR ---
@@ -82,7 +74,7 @@ public class TomasuloApp extends Application {
         iqPanel.setPrefWidth(470);
 
         // Modular docking grid for teammates' panels (Persons 2, 3, 4, 5, 6)
-        teammateGrid = new GridPane();
+        GridPane teammateGrid = new GridPane();
         teammateGrid.setHgap(12);
         teammateGrid.setVgap(12);
 
@@ -104,13 +96,7 @@ public class TomasuloApp extends Application {
         teammateGrid.add(createPlaceholderCard("LOAD / STORE BUFFERS & CACHE", "Person 4 — Memory & Fully Assoc. Cache"), 0, 1);
         teammateGrid.add(createPlaceholderCard("TIMING TABLE & BRANCH PREDICTOR", "Person 3 & 6 — Pipeline Trace"), 1, 1);
 
-        tomasuloCards = List.copyOf(teammateGrid.getChildren());
-        pipelineView = new RegularPipelineView();
-        for (int i = 0; i < 4; i++) {
-            GridPane.setConstraints(pipelineView.cards().get(i + 1), i % 2, i / 2);
-        }
-
-        centerLayout = new HBox(12, iqPanel, teammateGrid);
+        HBox centerLayout = new HBox(12, iqPanel, teammateGrid);
         centerLayout.setPadding(new Insets(14));
         HBox.setHgrow(teammateGrid, Priority.ALWAYS);
         root.setCenter(centerLayout);
@@ -216,15 +202,6 @@ public class TomasuloApp extends Application {
    
    private void handleOpenConfig() {
        stopAutoRun();
-       if (currentMode == SimulationMode.REGULAR_PIPELINE) {
-           pipelineSettings.edit(primaryStage, getClass().getResource("theme.css").toExternalForm())
-                   .ifPresent(settings -> {
-                       pipelineSettings = settings;
-                       if (loadedProgram != null) initSimulation();
-                       statusLabel.setText("In-Order configuration applied.");
-                   });
-           return;
-       }
 
        Stage configStage = new Stage();
        configStage.initOwner(primaryStage);
@@ -263,14 +240,6 @@ public class TomasuloApp extends Application {
    private void handleModeChange(SimulationMode newMode) {
        if (this.currentMode == newMode) return;
        this.currentMode = newMode;
-       if (newMode == SimulationMode.REGULAR_PIPELINE) {
-           List<VBox> cards = pipelineView.cards();
-           centerLayout.getChildren().set(0, cards.get(0));
-           teammateGrid.getChildren().setAll(cards.subList(1, cards.size()));
-       } else {
-           centerLayout.getChildren().set(0, iqPanel);
-           teammateGrid.getChildren().setAll(tomasuloCards);
-       }
 
        // Reset simulation when switching between Tomasulo and Regular Pipeline
        if (loadedProgram != null) {
@@ -311,10 +280,8 @@ public class TomasuloApp extends Application {
         chooser.setTitle("Open MIPS64 Assembly File");
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Text Files", "*.txt"));
         File file = chooser.showOpenDialog(stage);
-        if (file != null) loadProgram(file);
-    }
+        if (file == null) return;
 
-    private void loadProgram(File file) {
         try {
             loadedProgram = parser.parseFile(file.toPath());
             initSimulation();
@@ -326,15 +293,6 @@ public class TomasuloApp extends Application {
 
     private void initSimulation() {
         stopAutoRun();
-        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
-            queueManager = null;
-            history.clear();
-            pipeline = pipelineSettings.create(loadedProgram);
-            refreshUI();
-            return;
-        }
-        pipeline = null;
-        pipelineView.refresh(null);
         currentCycle = 0;
         mockFpAddSlots = 2;
         history.clear();
@@ -345,17 +303,6 @@ public class TomasuloApp extends Application {
     }
 
     private void handleStepForward() {
-        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
-            if (pipeline == null) {
-                statusLabel.setText("Load an assembly file first.");
-                return;
-            }
-            boolean advanced = pipeline.step();
-            statusLabel.setText(pipeline.status());
-            refreshUI();
-            if (!advanced || pipeline.isFinished()) stopAutoRun();
-            return;
-        }
         if (queueManager == null) {
             statusLabel.setText("Load an assembly file first.");
             return;
@@ -378,15 +325,6 @@ public class TomasuloApp extends Application {
 
     private void handleStepBack() {
         stopAutoRun();
-        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
-            if (pipeline != null && pipeline.stepBack()) {
-                statusLabel.setText("Stepped back to Cycle " + pipeline.cycle());
-                refreshUI();
-            } else {
-                statusLabel.setText("Already at Cycle 0.");
-            }
-            return;
-        }
         if (history.isEmpty()) {
             statusLabel.setText("Already at Cycle 0.");
             return;
@@ -400,9 +338,7 @@ public class TomasuloApp extends Application {
     }
 
     private void handleToggleRun() {
-        boolean canRun = currentMode == SimulationMode.REGULAR_PIPELINE
-                ? pipeline != null && !pipeline.isFinished() : queueManager != null;
-        if (!canRun) return;
+        if (queueManager == null) return;
         if (isRunning) {
             stopAutoRun();
         } else {
@@ -425,12 +361,6 @@ public class TomasuloApp extends Application {
     }
 
     private void refreshUI() {
-        if (currentMode == SimulationMode.REGULAR_PIPELINE) {
-            cycleLabel.setText("CYCLE: " + (pipeline == null ? 0 : pipeline.cycle()));
-            pcLabel.setText("PC: " + (pipeline == null ? 0 : pipeline.pc()));
-            pipelineView.refresh(pipeline);
-            return;
-        }
         cycleLabel.setText("CYCLE: " + currentCycle);
         pcLabel.setText("PC: " + (queueManager != null ? queueManager.getPC() : 0));
         if (queueManager != null) {

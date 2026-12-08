@@ -9,6 +9,7 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableRow;
 import javafx.scene.control.TableView;
 import javafx.scene.control.Tooltip;
 import javafx.scene.layout.Priority;
@@ -17,6 +18,7 @@ import javafx.scene.layout.VBox;
 /**
  * Person 3: the timing table in the lecture format (Issue / Execute / Write result) and the CDB log
  * that explains, cycle by cycle, who wrote on the bus and why the others had to wait.
+ * Person 6: highlights wrong-path instructions flushed after a branch misprediction.
  */
 final class TimingTablePanel extends VBox {
 
@@ -40,6 +42,19 @@ final class TimingTablePanel extends VBox {
 		table.getColumns().add(column("Execute", 70, TimingTablePanel::execute));
 		table.getColumns().add(column("Write", 48, r -> cycle(r.write())));
 		table.getColumns().add(column("Status", 110, TomasuloSimulator.TimingRow::status));
+		table.setRowFactory(tv -> new TableRow<>() {
+			@Override
+			protected void updateItem(TomasuloSimulator.TimingRow row, boolean empty) {
+				super.updateItem(row, empty);
+				if (empty || row == null) {
+					setStyle("");
+				} else if ("Flushed".equals(row.status())) {
+					setStyle("-fx-background-color: #FBEAE8;");
+				} else {
+					setStyle("");
+				}
+			}
+		});
 		VBox.setVgrow(table, Priority.ALWAYS);
 
 		cdbNow.setWrapText(true);
@@ -100,8 +115,9 @@ final class TimingTablePanel extends VBox {
 		return r.execStart() == r.execEnd() ? String.valueOf(r.execStart()) : r.execStart() + "…" + r.execEnd();
 	}
 
-	private static <T> TableColumn<T, String> column(String title, double width, Function<T, String> content) {
-		TableColumn<T, String> column = new TableColumn<>(title);
+	private static TableColumn<TomasuloSimulator.TimingRow, String> column(
+			String title, double width, Function<TomasuloSimulator.TimingRow, String> content) {
+		TableColumn<TomasuloSimulator.TimingRow, String> column = new TableColumn<>(title);
 		column.setPrefWidth(width);
 		column.setSortable(false);
 		column.setReorderable(false);
@@ -112,6 +128,12 @@ final class TimingTablePanel extends VBox {
 				super.updateItem(value, empty);
 				setText(empty ? null : value);
 				setTooltip(empty || value == null || value.isBlank() ? null : new Tooltip(value));
+				TomasuloSimulator.TimingRow row = getTableRow() == null ? null : getTableRow().getItem();
+				if (!empty && row != null && "Flushed".equals(row.status())) {
+					setStyle("-fx-text-fill: #9E2A2B; -fx-font-weight: bold;");
+				} else {
+					setStyle("");
+				}
 			}
 		});
 		return column;

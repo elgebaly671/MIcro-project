@@ -43,6 +43,7 @@ public class TomasuloApp extends Application {
     private InstructionQueuePanel iqPanel;
     private RenamingView renamingView;
     private TimingTablePanel timingPanel;
+    private BranchPredictorPanel branchPanel;
     private LoadStoreBufferPanel lsPanel;
     // Person 5: the data cache (Tomasulo mode) and the regular pipeline (In-Order mode).
     private CachePanel cachePanel;
@@ -96,7 +97,10 @@ public class TomasuloApp extends Application {
         memoryTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         teammateGrid.add(memoryTabs, 0, 1);
         timingPanel = new TimingTablePanel();
-        teammateGrid.add(timingPanel, 1, 1);
+        branchPanel = new BranchPredictorPanel();
+        TabPane traceTabs = new TabPane(new Tab("Timing & CDB", timingPanel), new Tab("Branch Predictor", branchPanel));
+        traceTabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        teammateGrid.add(traceTabs, 1, 1);
 
         HBox centerLayout = new HBox(12, iqPanel, teammateGrid);
         centerLayout.setPadding(new Insets(14));
@@ -379,6 +383,7 @@ public class TomasuloApp extends Application {
             iqPanel.refresh(java.util.List.of(), false);
             renamingView.clear();
             timingPanel.clear();
+            branchPanel.clear();
             lsPanel.refresh(null);
             cachePanel.clear();
             return;
@@ -389,6 +394,7 @@ public class TomasuloApp extends Application {
         iqPanel.refresh(sim.queue().getQueuedInstructions(), sim.queue().isStalled());
         renamingView.refresh(sim.stations(), sim.registers());
         timingPanel.refresh(sim);
+        branchPanel.refresh(sim);
         lsPanel.refresh((LoadStoreUnit) sim.memoryUnit());
         if (sim.memoryUnit() instanceof LoadStoreMemoryUnit unit)
             cachePanel.refresh(unit.getCache(), unit.getMemory());

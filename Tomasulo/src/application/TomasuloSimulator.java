@@ -1,9 +1,13 @@
 package application;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 
 /**
  * Person 3: the clock. One call to {@link #step()} is one clock cycle.
@@ -18,17 +22,24 @@ import java.util.Map;
  *                that finished executing in cycle e writes in e+1 at the earliest. The station it
  *                frees can only be used by an issue in the next cycle (PA7: A2 writes in 9, the
  *                stalled ADD issues in 10).
- *   4. FETCH   - one instruction enters the queue if there is room.
+ *   4. FETCH   - one instruction enters the queue if there is room, using Person 6's 2-bit branch
+ *                predictor to choose the next PC.
  *
- * Branches (until Person 6 adds the 2-bit predictor and flush): after a branch is fetched, fetching
- * stops until the branch resolves in its station, then continues at the target (taken) or the next
- * instruction (not taken). Nothing is fetched down a wrong path, so nothing has to be flushed.
+ * Branches (Person 6): 2-bit saturating counter predicts Taken/Not Taken on fetch. Younger
+ * instructions can still enter the queue and issue into stations/buffers, but do not execute
+ * (no speculation) until older branches resolve. On misprediction, all younger instructions in
+ * stations, buffers, and the queue are flushed and register Qi tags are rolled back.
  */
 public final class TomasuloSimulator {
 
 	/** One line of the timing table (Issue / Execute / Write result). 0 = not reached yet. */
 	public record TimingRow(int id, int pc, String instruction, String unit, int issue, int execStart,
 			int execEnd, int write, String status) {
+	}
+
+	/** Record of a wrong-path instruction flushed after a branch misprediction (Person 6). */
+	public record FlushedEvent(int cycle, int branchId, String branchRaw, int flushedId, String flushedRaw,
+			String stage) {
 	}
 
 	/** What happened in one cycle, for the status bar and the log. */
@@ -56,14 +67,17 @@ public final class TomasuloSimulator {
 	private final MemoryUnit memoryUnit; // null until Person 4 is integrated
 	private final InstructionQueueManager queue;
 	private final CommonDataBus bus;
+	private final TwoBitBranchPredictor branchPredictor;
 
 	private final List<Instruction> issued = new ArrayList<>();
 	private final Map<Instruction, String> unitTags = new HashMap<>();
 	private final Map<Instruction, String> notes = new HashMap<>();
 	private final List<CycleReport> reports = new ArrayList<>();
+	private final List<Instruction> unresolvedBranches = new ArrayList<>();
+	private final Set<Integer> flushedInstructionIds = new HashSet<>();
+	private final List<FlushedEvent> flushedEvents = new ArrayList<>();
 
 	private int cycle;
-	private Instruction unresolvedBranch;
 	private String stopReason;
 
 	public TomasuloSimulator(ParsedProgram program, SimulationConfig config, MemoryUnit.Factory memoryFactory) {
@@ -79,6 +93,16 @@ public final class TomasuloSimulator {
 				config.intStations, config.latencyMap());
 		memoryUnit = memoryFactory == null ? null : memoryFactory.create(this.config, registers);
 		queue = new InstructionQueueManager(program, config.queueSize);
+		branchPredictor = new TwoBitBranchPredictor(program.labelTable);
+
+		Predicate<Instruction> permit = inst -> {
+			Instruction oldest = oldestUnresolvedBranch();
+			return oldest == null || inst.id <= oldest.id;
+		};
+		stations.setExecutionPermit(permit);
+		if (memoryUnit != null) {
+			memoryUnit.setExecutionPermit(permit);
+		}
 
 		List<CommonDataBus.Producer> producers = new ArrayList<>();
 		List<CommonDataBus.Listener> listeners = new ArrayList<>();
@@ -124,11 +148,12 @@ public final class TomasuloSimulator {
 			}
 		}
 
-		// 2. Execute
-		for (ReservationStations.BranchResult branch : stations.executeStep(cycle))
-			resolveBranch(branch, events);
+		// 2. Execute (evaluate stations and memory first, then resolve branches so both units unblock uniformly next cycle)
+		List<ReservationStations.BranchResult> resolvedBranches = stations.executeStep(cycle);
 		if (memoryUnit != null)
 			memoryUnit.executeStep(cycle);
+		for (ReservationStations.BranchResult branch : resolvedBranches)
+			resolveBranch(branch, events);
 
 		// 3. Write result (one per cycle)
 		CommonDataBus.Decision decision = bus.writeResult(cycle);
@@ -148,28 +173,79 @@ public final class TomasuloSimulator {
 		return report;
 	}
 
+	private Instruction oldestUnresolvedBranch() {
+		Instruction oldest = null;
+		for (Instruction b : unresolvedBranches) {
+			if (oldest == null || b.id < oldest.id) {
+				oldest = b;
+			}
+		}
+		return oldest;
+	}
+
 	private void fetch() {
-		if (unresolvedBranch != null || queue.getQueuedInstructions().size() >= config.queueSize)
+		if (queue.getQueuedInstructions().size() >= config.queueSize)
 			return;
-		Instruction fetched = queue.fetchNext(null);
+		Instruction fetched = queue.fetchNext(branchPredictor);
 		if (fetched != null && fetched.opcode.getStationType() == StationType.BRANCH)
-			unresolvedBranch = fetched;
+			unresolvedBranches.add(fetched);
 	}
 
 	private void resolveBranch(ReservationStations.BranchResult branch, List<String> events) {
 		Instruction inst = branch.instruction();
-		unresolvedBranch = null;
-		notes.put(inst, branch.taken() ? "Taken" : "Not taken");
-		if (branch.taken()) {
-			queue.flushAndRedirect(program.labelTable.get(inst.targetLabel));
-			events.add("'" + inst.rawText + "' taken, fetching from " + inst.targetLabel);
-		} else {
-			events.add("'" + inst.rawText + "' not taken");
+		unresolvedBranches.removeIf(b -> b.id == inst.id);
+
+		TwoBitBranchPredictor.Resolution res = branchPredictor.resolve(inst, branch.taken());
+		String outcomeStr = branch.taken() ? "Taken" : "Not taken";
+		String predStr = res.predictedTaken() ? "Taken" : "Not taken";
+
+		notes.put(inst, outcomeStr);
+
+		if (!res.mispredicted()) {
+			events.add("'" + inst.rawText + "' " + outcomeStr.toLowerCase() + " — predicted " + predStr
+					+ " (Hit, " + res.previousState().bits() + "→" + res.newState().bits() + ")");
+			return;
 		}
+
+		List<Instruction> queuedFlushed = queue.getQueuedInstructions();
+		for (Instruction qInst : queuedFlushed) {
+			flushedInstructionIds.add(qInst.id);
+			flushedEvents.add(new FlushedEvent(cycle, inst.id, inst.rawText, qInst.id, qInst.rawText, "Queued"));
+		}
+
+		stations.flushYoungerThan(inst.id);
+		List<String> memoryTags = memoryUnit == null ? List.of() : memoryUnit.flushYoungerThan(inst.id);
+		if (!memoryTags.isEmpty()) {
+			registers.discardProducers(memoryTags);
+		}
+
+		unresolvedBranches.removeIf(b -> {
+			if (b.id > inst.id) {
+				branchPredictor.discardPending(b.id);
+				return true;
+			}
+			return false;
+		});
+
+		int flushedIssuedCount = 0;
+		for (Instruction issuedInst : issued) {
+			if (issuedInst.id > inst.id && !flushedInstructionIds.contains(issuedInst.id)) {
+				flushedInstructionIds.add(issuedInst.id);
+				notes.put(issuedInst, "Flushed");
+				flushedEvents.add(new FlushedEvent(cycle, inst.id, inst.rawText,
+						issuedInst.id, issuedInst.rawText, "Issued"));
+				flushedIssuedCount++;
+			}
+		}
+
+		queue.flushAndRedirect(res.correctPC());
+		events.add("MISPREDICT '" + inst.rawText + "': predicted " + predStr + ", actual " + outcomeStr
+				+ " (" + res.previousState().bits() + "→" + res.newState().bits() + ") — flushed "
+				+ flushedIssuedCount + " issued, " + queuedFlushed.size() + " queued; PC→" + res.correctPC());
 	}
 
 	private boolean isDrained() {
-		return queue.isProgramFinished() && unresolvedBranch == null && stations.isIdle()
+		return queue.isProgramFinished() && unresolvedBranches.isEmpty() && stations.isIdle()
 				&& (memoryUnit == null || memoryUnit.isIdle());
 	}
 
@@ -193,7 +269,17 @@ public final class TomasuloSimulator {
 		@Override
 		public String issueStallReason(Instruction inst) {
 			// Ask the owning unit, so the load/store buffers can also stall on an address clash.
-			return unitFor(inst.opcode.getStationType()).issueStallReason(inst);
+			// If a wrong-path load/store behind an unresolved branch computes an out-of-bounds address,
+			// hold it in the queue until the branch resolves/flushes instead of aborting the run.
+			try {
+				return unitFor(inst.opcode.getStationType()).issueStallReason(inst);
+			} catch (IllegalStateException ex) {
+				Instruction oldest = oldestUnresolvedBranch();
+				if (oldest != null && inst.id > oldest.id) {
+					return "awaiting branch resolution (out-of-bounds speculative address)";
+				}
+				throw ex;
+			}
 		}
 
 		@Override
@@ -279,6 +365,18 @@ public final class TomasuloSimulator {
 
 	public CycleReport lastReport() {
 		return reports.isEmpty() ? null : reports.get(reports.size() - 1);
+	}
+
+	public TwoBitBranchPredictor branchPredictor() {
+		return branchPredictor;
+	}
+
+	public Set<Integer> flushedInstructionIds() {
+		return Collections.unmodifiableSet(flushedInstructionIds);
+	}
+
+	public List<FlushedEvent> flushedEvents() {
+		return List.copyOf(flushedEvents);
 	}
 
 	/** Every issued instruction in program (issue) order with its cycles. */

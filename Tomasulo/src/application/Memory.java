@@ -11,13 +11,19 @@ import java.util.Arrays;
  * - Every address names one byte.
  * - A word (LW/SW, L.S/S.S) is 4 bytes, a double (LD/SD, L.D/S.D) is 8 bytes,
  *   starting at the effective address.
- * - Multi-byte values are stored little-endian (lowest byte at the lowest address).
+ * - Multi-byte values are stored big-endian (most significant byte at the lowest address, like MIPS),
+ *   so 4.00 = 0x4010000000000000 appears in addresses 0..7 as 40 10 00 00 00 00 00 00.
  * - Unaligned accesses are allowed; an access that runs past the end of memory is an error.
  * - LW/SW hold a 32-bit signed integer, LD/SD a 64-bit signed integer,
  *   L.S/S.S a 32-bit IEEE float, L.D/S.D a 64-bit IEEE double.
+ * - new Memory() starts with the TA's values (clarification sheet, section 4) in addresses 0..79:
+ *   4, 2, 3, 6, 5, 10, 7, 8, 9, 9 as doubles, 8 bytes each. Everything else is 0.
  */
 public class Memory {
 	public static final int DEFAULT_SIZE = 1024;
+
+	/** Initial doubles at addresses 0, 8, 16, ..., 72 (TA clarification sheet). */
+	public static final double[] INITIAL_DOUBLES = { 4.00, 2.00, 3.00, 6.00, 5.00, 10.00, 7.00, 8.00, 9.00, 9.00 };
 
 	private final byte[] bytes;
 	private final ByteBuffer view;
@@ -30,17 +36,19 @@ public class Memory {
 		if (sizeBytes <= 0)
 			throw new IllegalArgumentException("Memory size must be positive");
 		this.bytes = new byte[sizeBytes];
-		this.view = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+		this.view = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
 	}
 
+	/** Default memory: 1024 bytes, with the TA's 10 doubles preloaded in addresses 0..79. */
 	public Memory() {
 		this(DEFAULT_SIZE);
+		preloadInitialValues();
 	}
 
 	/** Deep copy, for Step Back snapshots. */
 	public Memory(Memory other) {
 		this.bytes = Arrays.copyOf(other.bytes, other.bytes.length);
-		this.view = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+		this.view = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN);
 		this.lastWriteAddress = other.lastWriteAddress;
 		this.lastWriteSize = other.lastWriteSize;
 	}
@@ -156,6 +164,12 @@ public class Memory {
 
 	public int getLastWriteSize() {
 		return lastWriteSize;
+	}
+
+	/** Write the TA's initial doubles into addresses 0..79. */
+	public void preloadInitialValues() {
+		for (int i = 0; i < INITIAL_DOUBLES.length; i++)
+			writeDouble(i * 8, INITIAL_DOUBLES[i]);
 	}
 
 	/** Fill memory with zeros. */

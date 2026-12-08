@@ -121,7 +121,7 @@ final class PipelineView extends GridPane {
 		memoryTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 		memoryTable.setPlaceholder(new Label("Load a program to see memory"));
 		memoryTable.getColumns().add(textColumn("ADDR", 50, a -> String.valueOf(a)));
-		memoryTable.getColumns().add(textColumn("BYTES (+0 … +7, little-endian)", 190, this::hexBytes));
+		memoryTable.getColumns().add(textColumn("BYTES (+0 … +7, big-endian)", 190, this::hexBytes));
 		memoryTable.getColumns().add(textColumn("DOUBLE", 70,
 				a -> pipeline == null ? "" : LoadStoreBufferPanel.number(pipeline.memory().readDouble(a))));
 		memoryTable.setRowFactory(tv -> new TableRow<>() {

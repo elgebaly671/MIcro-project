@@ -3,16 +3,17 @@ package application;
 /**
  * One slot in the load buffer or the store buffer.
  *
- * Load:  base register -> (vBase / qBase), result goes on the CDB.
- * Store: base register -> (vBase / qBase), value to store -> (vValue / qValue), no CDB.
+ * The effective address is computed by the address unit BEFORE the instruction enters the buffer
+ * (Lecture 13 part 2, slides 32-34), so every busy slot already knows its address (the "A" field).
+ *
+ * Load:  address, result goes on the CDB.
+ * Store: address, value to store -> (vValue / qValue), no CDB.
  */
 public class LoadStoreEntry {
 
 	public enum State {
 		EMPTY,
-		/** Issued, address not computed yet (base register still waiting, or computed on the next cycle). */
-		WAITING_ADDRESS,
-		/** Address known but cannot start yet (store waiting for its value, an address clash, or not yet allowed). */
+		/** Issued with a known address, but not accessing memory yet (store waiting for its value, waiting for a memory port, or not yet allowed). */
 		ADDRESS_READY,
 		/** Accessing the cache/memory, cyclesLeft counts down. */
 		EXECUTING,
@@ -28,17 +29,15 @@ public class LoadStoreEntry {
 	public State state = State.EMPTY;
 	public Instruction inst;
 
-	// Base register (address operand)
-	public String qBase;
+	/** Value of the base register, read at issue. */
 	public double vBase;
-	public int baseReadyCycle;
 
 	// Value register (stores only)
 	public String qValue;
 	public double vValue;
 	public int valueReadyCycle;
 
-	// Address (null until the base value is known)
+	// Effective address (the "A" field) and access size in bytes
 	public Integer address;
 	public int size;
 
@@ -62,9 +61,7 @@ public class LoadStoreEntry {
 		this.isStore = o.isStore;
 		this.state = o.state;
 		this.inst = (o.inst == null) ? null : new Instruction(o.inst);
-		this.qBase = o.qBase;
 		this.vBase = o.vBase;
-		this.baseReadyCycle = o.baseReadyCycle;
 		this.qValue = o.qValue;
 		this.vValue = o.vValue;
 		this.valueReadyCycle = o.valueReadyCycle;
@@ -81,7 +78,7 @@ public class LoadStoreEntry {
 		return state != State.EMPTY;
 	}
 
-	/** True if this entry's byte range overlaps [addr, addr+len). Only valid once address is known. */
+	/** True if this entry's byte range overlaps [addr, addr+len). */
 	public boolean overlaps(int addr, int len) {
 		return address != null && address < addr + len && addr < address + size;
 	}
@@ -89,9 +86,7 @@ public class LoadStoreEntry {
 	void clear() {
 		state = State.EMPTY;
 		inst = null;
-		qBase = null;
 		vBase = 0;
-		baseReadyCycle = 0;
 		qValue = null;
 		vValue = 0;
 		valueReadyCycle = 0;

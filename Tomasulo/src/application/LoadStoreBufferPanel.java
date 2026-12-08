@@ -22,13 +22,15 @@ import javafx.scene.layout.VBox;
  * Person 4 panel: load buffers, store buffers and the byte-addressed memory.
  * Call refresh(unit) after every cycle (and after Step Back / Reset).
  *
- * Row colours: executing = highlighted, blocked by an address clash = stalled colour.
- * In the memory view the 8-byte rows touched by the most recent store are highlighted.
+ * Row colours: executing = highlighted, waiting for one of the 2 memory ports = stalled colour.
+ * (Address clashes stall at issue, so they show in the instruction queue and the status bar.)
+ * In the Memory and Bytes views the bytes written by the most recent store are highlighted.
  */
 public class LoadStoreBufferPanel extends VBox {
 	private final TableView<LoadStoreEntry> loadTable = new TableView<>();
 	private final TableView<LoadStoreEntry> storeTable = new TableView<>();
 	private final TableView<Integer> memoryTable = new TableView<>();
+	private final TableView<Integer> byteTable = new TableView<>();
 	private final Label badge = new Label("IDLE");
 
 	private Memory memory;
@@ -48,16 +50,21 @@ public class LoadStoreBufferPanel extends VBox {
 		buildBufferTable(loadTable, false);
 		buildBufferTable(storeTable, true);
 		buildMemoryTable();
+		buildByteTable();
 
 		VBox buffers = new VBox(8, smallLabel("LOAD BUFFERS"), loadTable, smallLabel("STORE BUFFERS"), storeTable);
 		VBox.setVgrow(loadTable, Priority.ALWAYS);
 		VBox.setVgrow(storeTable, Priority.ALWAYS);
 
-		Label memNote = smallLabel("BYTE-ADDRESSED, LITTLE-ENDIAN · 8 BYTES PER ROW");
+		Label memNote = smallLabel("ONE DOUBLE PER ROW · 8 BYTES, BIG-ENDIAN (FIRST BYTE = MOST SIGNIFICANT)");
 		VBox memBox = new VBox(8, memNote, memoryTable);
 		VBox.setVgrow(memoryTable, Priority.ALWAYS);
 
-		TabPane tabs = new TabPane(new Tab("Buffers", buffers), new Tab("Memory", memBox));
+		Label byteNote = smallLabel("ONE BYTE PER ADDRESS · THE BINARY STORED IN MEMORY");
+		VBox byteBox = new VBox(8, byteNote, byteTable);
+		VBox.setVgrow(byteTable, Priority.ALWAYS);
+
+		TabPane tabs = new TabPane(new Tab("Buffers", buffers), new Tab("Memory", memBox), new Tab("Bytes", byteBox));
 		tabs.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
 		VBox.setVgrow(tabs, Priority.ALWAYS);
 
@@ -69,6 +76,7 @@ public class LoadStoreBufferPanel extends VBox {
 			loadTable.getItems().clear();
 			storeTable.getItems().clear();
 			memoryTable.getItems().clear();
+			byteTable.getItems().clear();
 			memory = null;
 			badge.setText("IDLE");
 			badge.setStyle(badgeStyle("#64748B"));
@@ -86,20 +94,27 @@ public class LoadStoreBufferPanel extends VBox {
 			for (int addr = 0; addr + 8 <= newMemory.size(); addr += 8)
 				rows.add(addr);
 			memoryTable.setItems(FXCollections.observableArrayList(rows));
+			List<Integer> addresses = new ArrayList<>();
+			for (int addr = 0; addr < newMemory.size(); addr++)
+				addresses.add(addr);
+			byteTable.setItems(FXCollections.observableArrayList(addresses));
 		}
 		memory = newMemory;
 		memoryTable.refresh();
-		if (memory.getLastWriteAddress() >= 0)
+		byteTable.refresh();
+		if (memory.getLastWriteAddress() >= 0) {
 			memoryTable.scrollTo(Math.max(0, memory.getLastWriteAddress() / 8 - 2));
+			byteTable.scrollTo(Math.max(0, memory.getLastWriteAddress() - 2));
+		}
 
 		long busy = unit.getLoadBuffers().stream().filter(LoadStoreEntry::isBusy).count()
 				+ unit.getStoreBuffers().stream().filter(LoadStoreEntry::isBusy).count();
-		boolean clash = isClashing(unit.getLoadBuffers()) || isClashing(unit.getStoreBuffers());
+		boolean portsFull = waitsForPort(unit.getLoadBuffers()) || waitsForPort(unit.getStoreBuffers());
 		if (busy == 0) {
 			badge.setText("EMPTY");
 			badge.setStyle(badgeStyle("#9E7676"));
-		} else if (clash) {
-			badge.setText("ADDRESS CLASH");
+		} else if (portsFull) {
+			badge.setText("MEMORY PORTS FULL");
 			badge.setStyle(badgeStyle("#9E3A3A"));
 		} else {
 			badge.setText(busy + " BUSY");
@@ -117,7 +132,7 @@ public class LoadStoreBufferPanel extends VBox {
 		table.getColumns().add(column("TAG", 48, e -> e.tag));
 		table.getColumns().add(column("BUSY", 52, e -> e.isBusy() ? "yes" : "no"));
 		table.getColumns().add(column("INSTRUCTION", 130, e -> e.isBusy() ? e.inst.rawText : ""));
-		table.getColumns().add(column("BASE", 70, e -> operand(e, e.qBase, e.vBase)));
+		table.getColumns().add(column("BASE", 70, e -> e.isBusy() ? number(e.vBase) : ""));
 		if (stores)
 			table.getColumns().add(column("VALUE", 70, e -> operand(e, e.qValue, e.vValue)));
 		table.getColumns().add(column("ADDR", 56, e -> e.address == null ? "" : String.valueOf(e.address)));
@@ -130,7 +145,7 @@ public class LoadStoreBufferPanel extends VBox {
 				getStyleClass().removeAll("row-head", "row-stalled");
 				if (empty || e == null || !e.isBusy())
 					return;
-				if (e.waitReason != null && e.waitReason.startsWith("address clash"))
+				if (e.waitReason != null && e.waitReason.startsWith("waiting for a memory port"))
 					getStyleClass().add("row-stalled");
 				else if (e.state == LoadStoreEntry.State.EXECUTING)
 					getStyleClass().add("row-head");
@@ -143,9 +158,9 @@ public class LoadStoreBufferPanel extends VBox {
 		memoryTable.setPlaceholder(new Label("Load a program to see memory"));
 
 		TableColumn<Integer, String> addr = new TableColumn<>("ADDR");
-		addr.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue())));
-		addr.setMinWidth(50);
-		addr.setMaxWidth(60);
+		addr.setCellValueFactory(c -> new SimpleStringProperty(c.getValue() + "–" + (c.getValue() + 7)));
+		addr.setMinWidth(60);
+		addr.setMaxWidth(80);
 
 		TableColumn<Integer, String> bytes = new TableColumn<>("BYTES (+0 … +7)");
 		bytes.setCellValueFactory(c -> new SimpleStringProperty(hexBytes(c.getValue())));
@@ -180,6 +195,43 @@ public class LoadStoreBufferPanel extends VBox {
 		});
 	}
 
+	private void buildByteTable() {
+		byteTable.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+		byteTable.setPlaceholder(new Label("Load a program to see memory"));
+
+		TableColumn<Integer, String> addr = new TableColumn<>("ADDR");
+		addr.setCellValueFactory(c -> new SimpleStringProperty(String.valueOf(c.getValue())));
+		addr.setMinWidth(50);
+		addr.setMaxWidth(70);
+
+		TableColumn<Integer, String> binary = new TableColumn<>("BINARY");
+		binary.setCellValueFactory(c -> new SimpleStringProperty(memory == null ? ""
+				: String.format("%8s", Integer.toBinaryString(memory.getByte(c.getValue()) & 0xFF)).replace(' ', '0')));
+		binary.setMinWidth(100);
+
+		TableColumn<Integer, String> hex = new TableColumn<>("HEX");
+		hex.setCellValueFactory(c -> new SimpleStringProperty(
+				memory == null ? "" : String.format("%02X", memory.getByte(c.getValue()))));
+		hex.setMinWidth(50);
+
+		byteTable.getColumns().add(addr);
+		byteTable.getColumns().add(binary);
+		byteTable.getColumns().add(hex);
+
+		byteTable.setRowFactory(tv -> new TableRow<>() {
+			@Override
+			protected void updateItem(Integer a, boolean empty) {
+				super.updateItem(a, empty);
+				getStyleClass().remove("row-head");
+				if (empty || a == null || memory == null)
+					return;
+				int w = memory.getLastWriteAddress();
+				if (w >= 0 && a >= w && a < w + memory.getLastWriteSize())
+					getStyleClass().add("row-head");
+			}
+		});
+	}
+
 	// ------------------------------------------------------------------ formatting
 
 	private static TableColumn<LoadStoreEntry, String> column(String name, double minWidth,
@@ -191,7 +243,7 @@ public class LoadStoreBufferPanel extends VBox {
 		return col;
 	}
 
-	/** Shows the producer tag while waiting, else the value. */
+	/** Shows the producer tag while waiting, else the value (store VALUE column). */
 	private static String operand(LoadStoreEntry e, String tag, double value) {
 		if (!e.isBusy())
 			return "";
@@ -232,9 +284,9 @@ public class LoadStoreBufferPanel extends VBox {
 		return String.valueOf(v);
 	}
 
-	private static boolean isClashing(List<LoadStoreEntry> entries) {
+	private static boolean waitsForPort(List<LoadStoreEntry> entries) {
 		for (LoadStoreEntry e : entries)
-			if (e.isBusy() && e.waitReason != null && e.waitReason.startsWith("address clash"))
+			if (e.isBusy() && e.waitReason != null && e.waitReason.startsWith("waiting for a memory port"))
 				return true;
 		return false;
 	}

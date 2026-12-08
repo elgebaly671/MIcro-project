@@ -57,11 +57,10 @@ public class InstructionQueueManager {
 			return IssueResult.empty();
 		}
 
-		StationType requiredType = head.opcode.getStationType();
-
-		if (!dispatcher.hasFreeSlot(requiredType)) {
+		String stallReason = dispatcher.issueStallReason(head);
+		if (stallReason != null) {
 			lastCycleStalled = true;
-			return IssueResult.stalled(head);
+			return IssueResult.stalled(head, stallReason);
 		}
 
 		queue.pollFirst();

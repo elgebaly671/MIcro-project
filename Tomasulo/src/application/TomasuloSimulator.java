@@ -118,7 +118,7 @@ public final class TomasuloSimulator {
 				unitTags.put(issue.instruction, issue.assignedTag);
 				issueText = "Issued '" + issue.instruction.rawText + "' to " + issue.assignedTag;
 			} else if (issue.status == IssueResult.Status.STALLED) {
-				issueText = "Stall: no free " + head.opcode.getStationType() + " station for '" + head.rawText + "'";
+				issueText = issue.message + " for '" + head.rawText + "'";
 			} else {
 				issueText = "Nothing to issue";
 			}
@@ -188,6 +188,12 @@ public final class TomasuloSimulator {
 		public boolean hasFreeSlot(StationType type) {
 			ExecutionUnitDispatcher unit = unitFor(type);
 			return unit != null && unit.hasFreeSlot(type);
+		}
+
+		@Override
+		public String issueStallReason(Instruction inst) {
+			// Ask the owning unit, so the load/store buffers can also stall on an address clash.
+			return unitFor(inst.opcode.getStationType()).issueStallReason(inst);
 		}
 
 		@Override

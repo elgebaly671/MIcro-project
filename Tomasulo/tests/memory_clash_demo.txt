@@ -1,8 +1,8 @@
-; Person 4 demo: load/store buffers and address clashes.
-; Until the real register file is integrated, all registers start at 0,
-; so 0(R1) is address 0 and 8(R1) is address 8.
-S.D F2, 0(R1)     ; store to bytes 0..7 (cache miss)
-L.D F4, 0(R1)     ; same address -> waits until the store has written memory (RAW)
-L.D F6, 8(R1)     ; bytes 8..15, no clash -> starts right away
-LW R3, 4(R1)      ; bytes 4..7 overlap the store -> also waits
-S.D F8, 8(R1)     ; must wait until L.D F6 has read address 8 (WAR)
+; Person 4 demo: address clashes (Lecture 13 part 2) and the 2 memory ports.
+; Memory starts with 4, 2, 3, 6, 5, 10, 7, 8, 9, 9 at addresses 0, 8, ..., 72.
+; With R1 = 0 (the default), 0(R1) is address 0 and 8(R1) is address 8.
+L.D F2, 0(R1)     ; reads 4.00 from address 0
+L.D F6, 8(R1)     ; reads 2.00 from address 8, no clash -> issues right away
+S.D F6, 0(R1)     ; same address as the first L.D -> NOT issued until that load completes (WAR)
+L.D F4, 0(R1)     ; same address as the S.D -> NOT issued until the store has written memory (RAW)
+L.D F8, 16(R1)    ; reads 3.00, no clash

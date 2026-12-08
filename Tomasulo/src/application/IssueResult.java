@@ -25,6 +25,11 @@ public class IssueResult {
                 "Structural Stall: No free " + inst.opcode.getStationType() + " slot");
     }
 
+    /** Stalled for a given reason (structural, or an address clash for loads/stores). */
+    public static IssueResult stalled(Instruction inst, String reason) {
+        return new IssueResult(Status.STALLED, inst, null, "Stall: " + reason);
+    }
+
     public static IssueResult empty() {
         return new IssueResult(Status.QUEUE_EMPTY, null, null, "Instruction queue is empty");
     }

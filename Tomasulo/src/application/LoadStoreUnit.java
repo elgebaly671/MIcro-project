@@ -10,28 +10,36 @@ import java.util.function.Predicate;
  * Load buffers + store buffers + data memory (Person 4).
  *
  * Per-cycle protocol for the main clock loop (Person 3), in this order:
- *   1. dispatch(inst, cycle)          - issue (through ExecutionUnitDispatcher)
- *   2. executeStep(cycle)             - compute addresses, start/continue memory accesses, stores write memory
+ *   1. issueStallReason(inst) / dispatch(inst, cycle) - issue (through ExecutionUnitDispatcher)
+ *   2. executeStep(cycle)             - start/continue memory accesses, stores write memory
  *   3. getCdbRequests(cycle)          - finished loads that want the bus
  *   4. onCdbGranted(tag, cycle)       - for the load that won the bus (frees the buffer)
- *   5. receiveBroadcast(tag, v, cycle)- for EVERY broadcast, so waiting buffers capture operands
+ *   5. receiveBroadcast(tag, v, cycle)- for EVERY broadcast, so stores waiting for their value capture it
  *
- * Timing rules:
- * - A buffer issued in cycle t computes its address in cycle t+1 at the earliest.
- * - An operand captured from the CDB in cycle w is usable from cycle w+1.
- * - The memory access takes the latency returned by the cache (hit latency, or hit latency + miss penalty).
+ * Address clashes (Lecture 13 part 2, slides 30-34):
+ * - The address unit computes the effective address (offset + base) BEFORE the instruction enters a buffer,
+ *   in program order. So the base register must be ready at issue; if it is not, the instruction waits in
+ *   the instruction queue.
+ * - A LOAD is not issued while an uncompleted store in the store buffer has the same address (RAW).
+ * - A STORE is not issued while an uncompleted load OR store in the buffers has the same address (WAR, WAW).
+ * - "Same address" = the byte ranges [A, A+size) overlap, so SD to 0 and LW from 4 also clash.
+ * - Loads never block loads.
+ * Because of this check at issue, nothing inside the buffers ever clashes with anything else in them,
+ * so every buffer can access memory as soon as it is ready.
+ *
+ * Timing:
+ * - An instruction issued in cycle t accesses memory from cycle t+1 at the earliest.
+ * - At most 2 memory accesses run at the same time (TA clarification sheet, Tomasulo point 2);
+ *   when more are ready, the oldest go first.
+ * - The access takes the latency returned by the cache (hit latency, or hit latency + miss penalty).
  * - A load reads memory in its last execute cycle e and asks for the CDB from cycle e+1.
- * - A store needs no CDB: it writes memory in cycle e+1 (its "write" cycle) and frees its buffer then.
- *
- * Address clash rules (byte ranges [address, address+size) are compared, so an SD to 0 and an LW to 4 clash):
- * - A load may not start while an OLDER store has an unknown address or an overlapping address
- *   (RAW through memory). It waits until the cycle after that store has written memory.
- * - A store may not start while an OLDER store has an unknown or overlapping address (WAW through memory),
- *   or an OLDER load has an unknown or overlapping address and has not finished reading (WAR through memory).
- * - Loads never block other loads.
- * "Older" = smaller dynamic instruction id (ids are given in fetch order by the instruction queue).
+ * - A store needs no CDB: it writes memory in cycle e+1 and frees its buffer then.
+ * - An operand captured from the CDB in cycle w is usable from cycle w+1.
  */
 public class LoadStoreUnit implements ExecutionUnitDispatcher {
+
+	/** How many loads/stores may access memory at the same time. */
+	public static final int MEMORY_PORTS = 2;
 
 	private final List<LoadStoreEntry> loadBuffers = new ArrayList<>();
 	private final List<LoadStoreEntry> storeBuffers = new ArrayList<>();
@@ -91,29 +99,51 @@ public class LoadStoreUnit implements ExecutionUnitDispatcher {
 		return false;
 	}
 
+	/**
+	 * Null if the load/store can issue now. Otherwise why it must wait in the queue:
+	 * no free buffer, base register not ready (the address unit needs it), or an address clash.
+	 */
 	@Override
-	public String dispatch(Instruction inst, int currentCycle) {
+	public String issueStallReason(Instruction inst) {
 		StationType type = inst.opcode.getStationType();
 		if (type != StationType.LOAD && type != StationType.STORE)
-			throw new IllegalArgumentException("LoadStoreUnit cannot accept " + inst.opcode);
+			return ExecutionUnitDispatcher.super.issueStallReason(inst);
+		if (!hasFreeSlot(type))
+			return "no free " + (type == StationType.LOAD ? "load" : "store") + " buffer";
 
+		String baseTag = registers.getProducerTag(inst.src1);
+		if (baseTag != null)
+			return "address unit waiting for " + inst.src1 + " (from " + baseTag + ")";
+
+		int address = effectiveAddress(inst);
+		int size = Memory.accessSize(inst.opcode);
+		boolean isStore = type == StationType.STORE;
+		for (LoadStoreEntry e : allEntries()) {
+			if (!e.isBusy())
+				continue;
+			if (!isStore && !e.isStore)
+				continue; // load after load: no hazard
+			if (e.overlaps(address, size))
+				return "address clash with " + e.tag + " (address " + address + ")";
+		}
+		return null;
+	}
+
+	@Override
+	public String dispatch(Instruction inst, int currentCycle) {
+		String reason = issueStallReason(inst);
+		if (reason != null)
+			throw new IllegalStateException("Cannot issue '" + inst.rawText + "': " + reason
+					+ " (call issueStallReason first)");
+
+		StationType type = inst.opcode.getStationType();
 		LoadStoreEntry e = findFree(type == StationType.LOAD ? loadBuffers : storeBuffers);
-		if (e == null)
-			throw new IllegalStateException("No free " + type + " buffer (call hasFreeSlot first)");
-
 		e.inst = inst;
 		inst.issueCycle = currentCycle;
+		e.vBase = registers.getValue(inst.src1);
+		e.address = effectiveAddress(inst);
 		e.size = Memory.accessSize(inst.opcode);
-		e.state = LoadStoreEntry.State.WAITING_ADDRESS;
-
-		// Read the base register BEFORE renaming the destination, so "LW R1, 0(R1)" uses the old R1.
-		String baseTag = registers.getProducerTag(inst.src1);
-		if (baseTag == null) {
-			e.vBase = registers.getValue(inst.src1);
-			e.baseReadyCycle = currentCycle;
-		} else {
-			e.qBase = baseTag;
-		}
+		e.state = LoadStoreEntry.State.ADDRESS_READY;
 
 		if (e.isStore) {
 			String valueTag = registers.getProducerTag(inst.src2);
@@ -124,9 +154,21 @@ public class LoadStoreUnit implements ExecutionUnitDispatcher {
 				e.qValue = valueTag;
 			}
 		} else {
+			// The base was read above, BEFORE renaming, so "LD R1, 0(R1)" uses the old R1.
 			registers.setProducerTag(inst.dest, e.tag);
 		}
 		return e.tag;
+	}
+
+	/** Address unit: offset + base register value. The base must be ready. */
+	private int effectiveAddress(Instruction inst) {
+		long address = (long) registers.getValue(inst.src1) + inst.immediate;
+		int size = Memory.accessSize(inst.opcode);
+		if (address < 0 || address + size > memory.size()) {
+			throw new IllegalStateException("'" + inst.rawText + "' accesses address " + address
+					+ ", outside memory 0.." + (memory.size() - 1));
+		}
+		return (int) address;
 	}
 
 	// ------------------------------------------------------------------ Execute
@@ -134,50 +176,30 @@ public class LoadStoreUnit implements ExecutionUnitDispatcher {
 	public void executeStep(int cycle) {
 		List<LoadStoreEntry> ordered = busyInProgramOrder();
 
-		// Phase A1: compute addresses whose base value is now available.
-		for (LoadStoreEntry e : ordered) {
-			e.waitReason = null;
-			if (e.state != LoadStoreEntry.State.WAITING_ADDRESS)
-				continue;
-			if (e.qBase != null) {
-				e.waitReason = "waiting for " + e.inst.src1 + " from " + e.qBase;
-			} else if (e.inst.issueCycle >= cycle || e.baseReadyCycle >= cycle) {
-				e.waitReason = "address next cycle";
-			} else {
-				int addr = (int) ((long) e.vBase + e.inst.immediate);
-				if (addr < 0 || addr + e.size > memory.size()) {
-					throw new IllegalStateException("'" + e.inst.rawText + "' accesses address " + addr
-							+ ", outside memory 0.." + (memory.size() - 1));
-				}
-				e.address = addr;
-				e.state = LoadStoreEntry.State.ADDRESS_READY;
-			}
-		}
+		// Phase A: which waiting entries are ready to access memory (decided on the state at the start of the cycle).
+		int portsInUse = 0;
+		for (LoadStoreEntry e : ordered)
+			if (e.state == LoadStoreEntry.State.EXECUTING)
+				portsInUse++;
 
-		// Phase A2: decide which entries may start their memory access this cycle
-		// (decided against the state at the start of the cycle).
 		List<LoadStoreEntry> toStart = new ArrayList<>();
 		for (LoadStoreEntry e : ordered) {
 			if (e.state != LoadStoreEntry.State.ADDRESS_READY)
 				continue;
-			if (e.isStore && e.qValue != null) {
+			e.waitReason = null;
+			if (e.inst.issueCycle >= cycle) {
+				e.waitReason = "starts next cycle";
+			} else if (e.isStore && e.qValue != null) {
 				e.waitReason = "waiting for " + e.inst.src2 + " from " + e.qValue;
-				continue;
-			}
-			if (e.isStore && e.valueReadyCycle >= cycle) {
+			} else if (e.isStore && e.valueReadyCycle >= cycle) {
 				e.waitReason = "value usable next cycle";
-				continue;
-			}
-			if (!mayExecute.test(e.inst)) {
+			} else if (!mayExecute.test(e.inst)) {
 				e.waitReason = "waiting for branch";
-				continue;
+			} else if (portsInUse + toStart.size() >= MEMORY_PORTS) {
+				e.waitReason = "waiting for a memory port (" + MEMORY_PORTS + " in use)";
+			} else {
+				toStart.add(e); // oldest first, because the list is in program order
 			}
-			String blocker = findBlocker(e, ordered);
-			if (blocker != null) {
-				e.waitReason = "address clash with " + blocker;
-				continue;
-			}
-			toStart.add(e);
 		}
 
 		// Phase B: progress accesses already in flight, and let finished stores write memory.
@@ -217,23 +239,6 @@ public class LoadStoreUnit implements ExecutionUnitDispatcher {
 		}
 	}
 
-	/** Returns the tag of an older entry that prevents e from accessing memory, or null. */
-	private String findBlocker(LoadStoreEntry e, List<LoadStoreEntry> ordered) {
-		for (LoadStoreEntry older : ordered) {
-			if (older.inst.id >= e.inst.id)
-				break; // list is in program order: everything after this is younger
-			if (!older.isStore && !e.isStore)
-				continue; // load after load: no hazard
-			if (!older.isStore && older.state == LoadStoreEntry.State.WAITING_CDB)
-				continue; // older load already read memory, a younger store may go
-			if (older.address == null)
-				return older.tag + " (address unknown)";
-			if (older.overlaps(e.address, e.size))
-				return older.tag;
-		}
-		return null;
-	}
-
 	// ------------------------------------------------------------------ Write result (CDB)
 
 	/** Loads that finished reading before this cycle and want to broadcast. */
@@ -259,17 +264,10 @@ public class LoadStoreUnit implements ExecutionUnitDispatcher {
 		throw new IllegalArgumentException("No load waiting for the CDB with tag " + tag);
 	}
 
-	/** A result was broadcast on the CDB: every buffer waiting on that tag captures it. */
+	/** A result was broadcast on the CDB: every store waiting for that tag captures the value. */
 	public void receiveBroadcast(String tag, double value, int cycle) {
-		for (LoadStoreEntry e : allEntries()) {
-			if (!e.isBusy())
-				continue;
-			if (tag.equals(e.qBase)) {
-				e.vBase = value;
-				e.qBase = null;
-				e.baseReadyCycle = cycle;
-			}
-			if (tag.equals(e.qValue)) {
+		for (LoadStoreEntry e : storeBuffers) {
+			if (e.isBusy() && tag.equals(e.qValue)) {
 				e.vValue = value;
 				e.qValue = null;
 				e.valueReadyCycle = cycle;

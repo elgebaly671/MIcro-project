@@ -1,0 +1,8 @@
+// Wrong-path Load, Store, and ALU flush + Qi rollback demo
+// Tip: set Branch Latency = 4 in Config to watch L.D, S.D, and ADDI all issue into L1, S1, and I2 before BEQ flushes them!
+BEQ R0, R0, TARGET
+L.D F8, 0(R0)
+S.D F4, 16(R0)
+ADDI R5, R0, #999
+TARGET:
+ADDI R5, R0, #42

@@ -1,0 +1,10 @@
+; Practice Assignment 7 (b). The assignment uses integer MUL/ADD on R registers; our ALU ops are
+; the FP ones, so the same code is written with MUL.D/ADD.D on F registers.
+; Config: FP add latency 4, FP multiply latency 6, 3 add stations, 2 multiply stations.
+; Expected (PA7 solution): finishes in 22 cycles.
+MUL.D F3, F1, F2
+ADD.D F5, F3, F4
+ADD.D F7, F2, F6
+ADD.D F10, F8, F9
+MUL.D F11, F7, F10
+ADD.D F5, F5, F11

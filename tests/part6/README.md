@@ -37,5 +37,5 @@ java -cp /tmp/tomasulo_part6 BranchAndFlushTests
 ```
 
 ### GUI Demo Files
-* `tests/part6/mispredict_rollback_demo.txt` — set **Branch Latency = 4** in `Config` to watch wrong-path `L.D`, `S.D`, and `ADDI` all enter Load Buffer `L1`, Store Buffer `S1`, and Integer Station `I2` (renaming `F8 -> L1` and `R5 -> I2`), stall with `"waiting for branch"`, and then get flushed + rolled back when `BEQ` resolves!
-* `tests/part6/pdf_loop_demo.txt` — the official project PDF 4-iteration loop (`01` → `10` → `11` → `11` → `10`).
+* `tests/part6/mispredict_rollback_demo.txt` — set **Branch Latency = 4** in `Config` to watch `BNE R0, R0, WRONG_PATH` predict Taken (`11`), issue wrong-path `L.D`, `S.D`, and `ADDI` into Load Buffer `L1`, Store Buffer `S1`, and Integer Station `I2` (renaming `F8 -> L1` and `R5 -> I2`), stall with `"waiting for branch"`, and then flush + roll back when `BNE` resolves Not Taken!
+* `tests/part6/pdf_loop_demo.txt` — the official project PDF 4-iteration loop (`11` → `11` → `11` → `10`, 3 hits / 1 misprediction on loop exit).

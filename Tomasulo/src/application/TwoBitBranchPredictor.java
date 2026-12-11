@@ -13,9 +13,9 @@ import java.util.Objects;
  *
  * Each branch PC maintains a 2-bit state machine:
  *   00 (STRONGLY_NOT_TAKEN) -> predicts Not Taken
- *   01 (WEAKLY_NOT_TAKEN)   -> predicts Not Taken (initial state)
+ *   01 (WEAKLY_NOT_TAKEN)   -> predicts Not Taken
  *   10 (WEAKLY_TAKEN)       -> predicts Taken
- *   11 (STRONGLY_TAKEN)     -> predicts Taken
+ *   11 (STRONGLY_TAKEN)     -> predicts Taken (initial state per CMS clarification notes & Lec 10)
  */
 public final class TwoBitBranchPredictor implements BranchController {
 
@@ -72,7 +72,7 @@ public final class TwoBitBranchPredictor implements BranchController {
 	private static final class Entry {
 		private final int pc;
 		private final String instruction;
-		private State state = State.WEAKLY_NOT_TAKEN;
+		private State state = State.STRONGLY_TAKEN;
 		private int predictions;
 		private int hits;
 		private int mispredictions;
@@ -129,7 +129,8 @@ public final class TwoBitBranchPredictor implements BranchController {
 		int fallThroughPC = pending != null ? pending.fallThroughPC() : branchInst.pcIndex + 1;
 		int targetPC = pending != null ? pending.targetPC()
 				: (resolvedTarget != null ? resolvedTarget : branchInst.pcIndex + 1);
-		boolean predictedTaken = pending != null && pending.predictedTaken();
+		boolean predictedTaken = pending != null ? pending.predictedTaken()
+				: State.STRONGLY_TAKEN.predictsTaken();
 
 		Entry entry = entries.computeIfAbsent(branchInst.pcIndex,
 				pc -> new Entry(pc, branchInst.rawText));
@@ -180,6 +181,6 @@ public final class TwoBitBranchPredictor implements BranchController {
 
 	public State stateForPC(int pc) {
 		Entry entry = entries.get(pc);
-		return entry == null ? State.WEAKLY_NOT_TAKEN : entry.state;
+		return entry == null ? State.STRONGLY_TAKEN : entry.state;
 	}
 }

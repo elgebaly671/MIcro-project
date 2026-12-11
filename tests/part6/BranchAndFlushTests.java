@@ -28,39 +28,53 @@ public class BranchAndFlushTests {
 		TwoBitBranchPredictor pred = new TwoBitBranchPredictor(prog.labelTable);
 		Instruction branch = prog.instructions.get(1);
 
-		assertEquals(TwoBitBranchPredictor.State.WEAKLY_NOT_TAKEN, pred.stateForPC(1), "Initial state");
-		assertEquals(2, pred.getNextPC(1, branch.copyWithNewId(10)), "01 predicts not taken -> PC+1");
+		assertEquals(TwoBitBranchPredictor.State.STRONGLY_TAKEN, pred.stateForPC(1), "Initial state 11");
+		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(10)), "11 predicts taken -> LOOP(1)");
 
 		TwoBitBranchPredictor.Resolution r1 = pred.resolve(branch.copyWithNewId(10), true);
-		assertTrue(r1.mispredicted(), "01 + Taken is mispredict");
-		assertEquals(TwoBitBranchPredictor.State.WEAKLY_TAKEN, r1.newState(), "01 -> 10");
+		assertTrue(!r1.mispredicted(), "11 + Taken is hit");
+		assertEquals(TwoBitBranchPredictor.State.STRONGLY_TAKEN, r1.newState(), "11 saturates on Taken");
 
-		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(11)), "10 predicts taken -> LOOP(1)");
-		TwoBitBranchPredictor.Resolution r2 = pred.resolve(branch.copyWithNewId(11), true);
-		assertTrue(!r2.mispredicted(), "10 + Taken is hit");
-		assertEquals(TwoBitBranchPredictor.State.STRONGLY_TAKEN, r2.newState(), "10 -> 11");
+		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(11)), "11 predicts taken -> LOOP(1)");
+		TwoBitBranchPredictor.Resolution r2 = pred.resolve(branch.copyWithNewId(11), false);
+		assertTrue(r2.mispredicted(), "11 + NotTaken is mispredict");
+		assertEquals(2, r2.correctPC(), "Correct PC on NotTaken is fall-through");
+		assertEquals(TwoBitBranchPredictor.State.WEAKLY_TAKEN, r2.newState(), "11 -> 10");
 
-		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(12)), "11 predicts taken -> LOOP(1)");
-		TwoBitBranchPredictor.Resolution r3 = pred.resolve(branch.copyWithNewId(12), true);
-		assertEquals(TwoBitBranchPredictor.State.STRONGLY_TAKEN, r3.newState(), "11 saturates");
+		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(12)), "10 predicts taken -> LOOP(1)");
+		TwoBitBranchPredictor.Resolution r3 = pred.resolve(branch.copyWithNewId(12), false);
+		assertTrue(r3.mispredicted(), "10 + NotTaken is mispredict");
+		assertEquals(TwoBitBranchPredictor.State.WEAKLY_NOT_TAKEN, r3.newState(), "10 -> 01");
 
-		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(13)), "11 predicts taken -> LOOP(1)");
+		assertEquals(2, pred.getNextPC(1, branch.copyWithNewId(13)), "01 predicts not taken -> PC+1");
 		TwoBitBranchPredictor.Resolution r4 = pred.resolve(branch.copyWithNewId(13), false);
-		assertTrue(r4.mispredicted(), "11 + NotTaken is mispredict");
-		assertEquals(2, r4.correctPC(), "Correct PC on NotTaken is fall-through");
-		assertEquals(TwoBitBranchPredictor.State.WEAKLY_TAKEN, r4.newState(), "11 -> 10");
+		assertTrue(!r4.mispredicted(), "01 + NotTaken is hit");
+		assertEquals(TwoBitBranchPredictor.State.STRONGLY_NOT_TAKEN, r4.newState(), "01 -> 00");
 
-		pred.getNextPC(1, branch.copyWithNewId(14));
-		pred.resolve(branch.copyWithNewId(14), false); // 10 -> 01
-		pred.getNextPC(1, branch.copyWithNewId(15));
-		pred.resolve(branch.copyWithNewId(15), false); // 01 -> 00
-		pred.getNextPC(1, branch.copyWithNewId(16));
-		TwoBitBranchPredictor.Resolution r7 = pred.resolve(branch.copyWithNewId(16), false); // 00 -> 00
-		assertEquals(TwoBitBranchPredictor.State.STRONGLY_NOT_TAKEN, r7.newState(), "00 saturates");
+		assertEquals(2, pred.getNextPC(1, branch.copyWithNewId(14)), "00 predicts not taken -> PC+1");
+		TwoBitBranchPredictor.Resolution r5 = pred.resolve(branch.copyWithNewId(14), false);
+		assertTrue(!r5.mispredicted(), "00 + NotTaken is hit");
+		assertEquals(TwoBitBranchPredictor.State.STRONGLY_NOT_TAKEN, r5.newState(), "00 saturates on NotTaken");
 
-		assertEquals(7, pred.totalPredictions(), "Total predictions");
+		assertEquals(2, pred.getNextPC(1, branch.copyWithNewId(15)), "00 predicts not taken -> PC+1");
+		TwoBitBranchPredictor.Resolution r6 = pred.resolve(branch.copyWithNewId(15), true);
+		assertTrue(r6.mispredicted(), "00 + Taken is mispredict");
+		assertEquals(1, r6.correctPC(), "Correct PC on Taken is target");
+		assertEquals(TwoBitBranchPredictor.State.WEAKLY_NOT_TAKEN, r6.newState(), "00 -> 01");
+
+		assertEquals(2, pred.getNextPC(1, branch.copyWithNewId(16)), "01 predicts not taken -> PC+1");
+		TwoBitBranchPredictor.Resolution r7 = pred.resolve(branch.copyWithNewId(16), true);
+		assertTrue(r7.mispredicted(), "01 + Taken is mispredict");
+		assertEquals(TwoBitBranchPredictor.State.WEAKLY_TAKEN, r7.newState(), "01 -> 10");
+
+		assertEquals(1, pred.getNextPC(1, branch.copyWithNewId(17)), "10 predicts taken -> LOOP(1)");
+		TwoBitBranchPredictor.Resolution r8 = pred.resolve(branch.copyWithNewId(17), true);
+		assertTrue(!r8.mispredicted(), "10 + Taken is hit");
+		assertEquals(TwoBitBranchPredictor.State.STRONGLY_TAKEN, r8.newState(), "10 -> 11");
+
+		assertEquals(8, pred.totalPredictions(), "Total predictions");
 		assertEquals(4, pred.totalHits(), "Total hits");
-		assertEquals(3, pred.totalMispredictions(), "Total mispredictions");
+		assertEquals(4, pred.totalMispredictions(), "Total mispredictions");
 		passed++;
 	}
 
@@ -102,8 +116,8 @@ public class BranchAndFlushTests {
 
 		TwoBitBranchPredictor pred = sim.branchPredictor();
 		assertEquals(4, pred.totalPredictions(), "4 loop branch executions");
-		assertEquals(2, pred.totalHits(), "2 hits (iters 2 & 3)");
-		assertEquals(2, pred.totalMispredictions(), "2 mispredictions (iter 1 & exit)");
+		assertEquals(3, pred.totalHits(), "3 hits (iters 1, 2, 3)");
+		assertEquals(1, pred.totalMispredictions(), "1 misprediction (exit only)");
 		assertEquals(TwoBitBranchPredictor.State.WEAKLY_TAKEN, pred.stateForPC(7), "Final state 10");
 		assertTrue(!sim.flushedEvents().isEmpty(), "Wrong-path instructions flushed on loop exit");
 		passed++;
@@ -113,12 +127,15 @@ public class BranchAndFlushTests {
 		ParsedProgram prog = new AssemblyParser().parseLines(List.of(
 				"ADDI R1, R0, #5",
 				"ADDI R2, R0, #5",
-				"BEQ R1, R2, TARGET",
+				"BNE R1, R2, WRONG_PATH",  // Not Taken, initially predicted Taken (11) -> fetches WRONG_PATH
+				"ADDI R5, R0, #42",        // Right-path fall-through
+				"BEQ R0, R0, DONE",        // Taken, predicted Taken (11) -> skips WRONG_PATH
+				"WRONG_PATH:",
 				"ADDI R5, R0, #999",
 				"ADD.D F10, F2, F4",
 				"S.D F10, 0(R3)",
-				"TARGET:",
-				"ADDI R5, R0, #42"));
+				"DONE:",
+				"ADDI R7, R0, #1"));
 
 		SimulationConfig cfg = SimulationConfig.defaults();
 		cfg.branchLatency = 2;
@@ -133,12 +150,13 @@ public class BranchAndFlushTests {
 			sim.step();
 		}
 
-		assertEquals(42.0, sim.registers().getValue("R5"), "Wrong-path #999 must be flushed, TARGET #42 wins");
+		assertEquals(42.0, sim.registers().getValue("R5"), "Wrong-path #999 must be flushed, fall-through #42 wins");
 		assertEquals(0.0, sim.registers().getValue("F10"), "Wrong-path F10 must not be written");
 		assertTrue(sim.registers().getProducerTag("R5") == null, "R5 Qi must be clean");
 		assertTrue(sim.registers().getProducerTag("F10") == null, "F10 Qi must be clean");
 		assertTrue(!sim.flushedInstructionIds().isEmpty(), "Wrong-path instructions marked flushed");
 		assertEquals(initialMem0, lsu.getMemory().readDouble(0), "Wrong-path S.D must not modify memory");
+		assertEquals(1.0, sim.registers().getValue("R7"), "DONE instruction completed");
 		passed++;
 	}
 
@@ -149,12 +167,15 @@ public class BranchAndFlushTests {
 	 */
 	private static void testIssuedLoadAndStoreBufferFlushWithoutCacheTouch() throws Exception {
 		ParsedProgram prog = new AssemblyParser().parseLines(List.of(
-				"BEQ R0, R0, TARGET",   // PC 0: taken, initially predicted Not Taken (01)
-				"L.D F8, 0(R0)",        // PC 1: wrong-path load -> issues into L1
-				"S.D F4, 16(R0)",       // PC 2: wrong-path store -> issues into S1
-				"ADDI R5, R0, #77",     // PC 3: wrong-path ALU -> issues into I2
-				"TARGET:",
-				"ADDI R6, R0, #11"));   // PC 4: right-path ALU
+				"BNE R0, R0, WRONG_PATH",  // PC 0: Not Taken, initially predicted Taken (11) -> fetches WRONG_PATH
+				"ADDI R6, R0, #11",        // PC 1: right-path fall-through
+				"BEQ R0, R0, DONE",        // PC 2: skips WRONG_PATH (Taken, predicted Taken = Hit)
+				"WRONG_PATH:",
+				"L.D F8, 0(R0)",           // PC 3: wrong-path load -> issues into L1
+				"S.D F4, 16(R0)",          // PC 4: wrong-path store -> issues into S1
+				"ADDI R5, R0, #77",        // PC 5: wrong-path ALU -> issues into I2
+				"DONE:",
+				"ADDI R7, R0, #1"));       // PC 6: right-path exit
 
 		SimulationConfig cfg = SimulationConfig.defaults();
 		cfg.branchLatency = 5; // long enough for L.D, S.D, and ADDI to all issue into buffers/stations

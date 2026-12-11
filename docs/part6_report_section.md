@@ -6,9 +6,9 @@
 * Implements `BranchController` (`getNextPC(int currentPC, Instruction fetchedInst)`).
 * Each branch instruction PC maintains an independent 2-bit saturating counter with four states:
   * `00` (`STRONGLY_NOT_TAKEN`) → predicts Not Taken
-  * `01` (`WEAKLY_NOT_TAKEN`, initial state) → predicts Not Taken
+  * `01` (`WEAKLY_NOT_TAKEN`) → predicts Not Taken
   * `10` (`WEAKLY_TAKEN`) → predicts Taken
-  * `11` (`STRONGLY_TAKEN`) → predicts Taken
+  * `11` (`STRONGLY_TAKEN`, initial state per CMS clarification notes & Lecture 10) → predicts Taken
 * On fetch, if the instruction is an integer branch (`BEQ`, `BNE`, `BEQZ`, `BNEZ`), the predictor returns the target PC (if Taken) or `currentPC + 1` (if Not Taken) and records the prediction keyed by that dynamic instruction's `id`.
 * When the branch finishes executing in its reservation station, `resolve(branchInst, actualTaken)` compares the actual outcome against the prediction, updates hit/misprediction counters, and transitions the 2-bit counter (`+1` saturating at `11` if Taken, `-1` saturating at `00` if Not Taken).
 
@@ -28,7 +28,7 @@ When `resolveBranch` detects a misprediction (`actualTaken != predictedTaken`):
 ## 2. Verification
 * `tests/part6/BranchAndFlushTests.java` (7 suites) verifies:
   1. All 4 states and saturation transitions of `TwoBitBranchPredictor`.
-  2. The PDF example `LOOP` program (`01`→`10`→`11`→`11`→`10`, 2 hits / 2 mispredictions, exact memory results `[21, 41, 61, 81]`).
+  2. The PDF example `LOOP` program (`11`→`11`→`11`→`10`, 3 hits / 1 misprediction on exit, exact memory results `[21, 41, 61, 81]`).
   3. Misprediction flush of wrong-path ALU/FP/Store instructions with clean `Qi` rollback and preloaded memory untouched.
   4. Wrong-path `L.D` and `S.D` already issued into Load/Store Buffers (`L1`, `S1`): verifies `Qi` renaming while gated, **0 cache accesses**, untouched memory, and clean buffer flush + `Qi` rollback.
   5. `BEQZ` / `BNEZ` and nested multi-branch loops (two branches in flight, younger branch discarded on older misprediction).
